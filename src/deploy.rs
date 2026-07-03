@@ -226,3 +226,81 @@ fn failed_response(requested_images: Vec<String>, message: String) -> DeployResp
         message,
     }
 }
+
+#[async_trait]
+pub trait OperationExecutor: Clone + Send + Sync + 'static {
+    async fn list_containers(&self) -> Result<Vec<AutoUpdateContainer>>;
+    async fn pull(&self, image: &str) -> Result<PullOutcome>;
+    async fn restart(&self, units: &[String]) -> Result<()>;
+}
+
+#[derive(Debug, Clone)]
+pub struct RealDeployExecutor<O> {
+    ops: O,
+}
+
+impl<O> RealDeployExecutor<O> {
+    pub fn new(ops: O) -> Self {
+        Self { ops }
+    }
+}
+
+#[async_trait]
+impl<O> DeployExecutor for RealDeployExecutor<O>
+where
+    O: OperationExecutor,
+{
+    async fn execute(&self, job: DeployJob) -> Result<DeployExecution> {
+        let containers = self.ops.list_containers().await?;
+        let matching_images: Vec<String> = containers
+            .iter()
+            .filter(|container| image_matches_any(&container.image, &job.images))
+            .map(|container| container.image.clone())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+
+        let mut outcomes = BTreeMap::new();
+        for image in &matching_images {
+            outcomes.insert(image.clone(), self.ops.pull(image).await?);
+        }
+
+        let plan = build_restart_plan(&containers, &job.images, &outcomes);
+        self.ops.restart(&plan.restart_units).await?;
+
+        Ok(DeployExecution {
+            requested_images: job.images,
+            matched_images: plan.matched_images,
+            pulled_images: plan.pulled_images,
+            restarted_units: plan.restart_units,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ShellOperations {
+    runner: crate::process::CommandRunner,
+}
+
+impl ShellOperations {
+    pub fn new() -> Self {
+        Self {
+            runner: crate::process::CommandRunner,
+        }
+    }
+}
+
+#[async_trait]
+impl OperationExecutor for ShellOperations {
+    async fn list_containers(&self) -> Result<Vec<AutoUpdateContainer>> {
+        crate::podman::list_auto_update_containers(&self.runner).await
+    }
+
+    async fn pull(&self, image: &str) -> Result<PullOutcome> {
+        crate::podman::pull_image_real(&self.runner, image).await
+    }
+
+    async fn restart(&self, units: &[String]) -> Result<()> {
+        crate::systemd::restart_units_real(&self.runner, units).await
+    }
+}
