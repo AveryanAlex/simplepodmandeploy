@@ -4,13 +4,14 @@ use std::{
 };
 
 use simplepodmandeploy::{
-    deploy::{DeployCoordinator, DeployExecution, DeployExecutor, DeployJob},
+    deploy::{DeployCoordinator, DeployExecution, DeployExecutor, DeployJob, PulledDeploy},
     model::{DeployRequest, DeployStatus},
 };
 
 #[derive(Debug, Clone)]
 struct RecordingExecutor {
     calls: Arc<Mutex<Vec<Vec<String>>>>,
+    restart_calls: Arc<Mutex<usize>>,
     delay: Duration,
 }
 
@@ -18,6 +19,7 @@ impl RecordingExecutor {
     fn new(delay: Duration) -> Self {
         Self {
             calls: Arc::new(Mutex::new(Vec::new())),
+            restart_calls: Arc::new(Mutex::new(0)),
             delay,
         }
     }
@@ -25,18 +27,32 @@ impl RecordingExecutor {
     fn calls(&self) -> Vec<Vec<String>> {
         self.calls.lock().unwrap().clone()
     }
+
+    fn restart_count(&self) -> usize {
+        *self.restart_calls.lock().unwrap()
+    }
 }
 
 #[async_trait::async_trait]
 impl DeployExecutor for RecordingExecutor {
-    async fn execute(&self, job: DeployJob) -> anyhow::Result<DeployExecution> {
+    async fn pull_phase(&self, job: DeployJob) -> anyhow::Result<PulledDeploy> {
         tokio::time::sleep(self.delay).await;
         self.calls.lock().unwrap().push(job.images.clone());
-        Ok(DeployExecution {
+        Ok(PulledDeploy {
             requested_images: job.images,
             matched_images: vec!["ghcr.io/averyanalex/api:main".to_string()],
             pulled_images: vec!["ghcr.io/averyanalex/api:main".to_string()],
-            restarted_units: vec!["container-api.service".to_string()],
+            restart_units: vec!["container-api.service".to_string()],
+        })
+    }
+
+    async fn restart_phase(&self, pulled: PulledDeploy) -> anyhow::Result<DeployExecution> {
+        *self.restart_calls.lock().unwrap() += 1;
+        Ok(DeployExecution {
+            requested_images: pulled.requested_images,
+            matched_images: pulled.matched_images,
+            pulled_images: pulled.pulled_images,
+            restarted_units: pulled.restart_units,
         })
     }
 }
@@ -85,7 +101,7 @@ async fn coordinator_queues_no_wait_request() {
 }
 
 #[tokio::test]
-async fn coordinator_merges_requests_while_busy() {
+async fn coordinator_merges_requests_that_arrive_before_restart_phase() {
     let executor = RecordingExecutor::new(Duration::from_millis(50));
     let coordinator = DeployCoordinator::new(executor.clone());
 
@@ -118,12 +134,16 @@ async fn coordinator_merges_requests_while_busy() {
     let first_response = first_task.await.unwrap();
     assert_eq!(first_response.status, DeployStatus::Completed);
 
-    tokio::time::sleep(Duration::from_millis(125)).await;
+    tokio::time::sleep(Duration::from_millis(75)).await;
     assert_eq!(
         executor.calls(),
         vec![
             vec!["ghcr.io/averyanalex/api:*".to_string()],
-            vec!["ghcr.io/averyanalex/worker:*".to_string()],
+            vec![
+                "ghcr.io/averyanalex/api:*".to_string(),
+                "ghcr.io/averyanalex/worker:*".to_string(),
+            ],
         ]
     );
+    assert_eq!(executor.restart_count(), 1);
 }

@@ -71,9 +71,23 @@ pub struct DeployExecution {
     pub restarted_units: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PulledDeploy {
+    pub requested_images: Vec<String>,
+    pub matched_images: Vec<String>,
+    pub pulled_images: Vec<String>,
+    pub restart_units: Vec<String>,
+}
+
 #[async_trait]
 pub trait DeployExecutor: Clone + Send + Sync + 'static {
-    async fn execute(&self, job: DeployJob) -> Result<DeployExecution>;
+    async fn pull_phase(&self, job: DeployJob) -> Result<PulledDeploy>;
+    async fn restart_phase(&self, pulled: PulledDeploy) -> Result<DeployExecution>;
+
+    async fn execute(&self, job: DeployJob) -> Result<DeployExecution> {
+        let pulled = self.pull_phase(job).await?;
+        self.restart_phase(pulled).await
+    }
 }
 
 #[derive(Clone)]
@@ -164,19 +178,34 @@ where
                 continue;
             }
 
-            let merged_images = merge_images(&queued);
-            let result = self
-                .executor
-                .execute(DeployJob {
-                    images: merged_images.clone(),
-                })
-                .await;
-            let responses = response_for_result(merged_images, result);
+            let mut all_queued = queued;
+            let mut merged_images = merge_images(&all_queued);
 
-            for item in queued {
-                if let Some(waiter) = item.waiter {
-                    let _ = waiter.send(responses.clone());
+            loop {
+                let pull_result = self
+                    .executor
+                    .pull_phase(DeployJob {
+                        images: merged_images.clone(),
+                    })
+                    .await;
+                let newly_queued = self.drain_queue().await;
+
+                if newly_queued.is_empty() {
+                    let final_result = match pull_result {
+                        Ok(pulled) => self.executor.restart_phase(pulled).await,
+                        Err(err) => Err(err),
+                    };
+                    let response = response_for_result(merged_images, final_result);
+                    for item in all_queued {
+                        if let Some(waiter) = item.waiter {
+                            let _ = waiter.send(response.clone());
+                        }
+                    }
+                    break;
                 }
+
+                all_queued.extend(newly_queued);
+                merged_images = merge_images(&all_queued);
             }
         }
     }
@@ -250,7 +279,7 @@ impl<O> DeployExecutor for RealDeployExecutor<O>
 where
     O: OperationExecutor,
 {
-    async fn execute(&self, job: DeployJob) -> Result<DeployExecution> {
+    async fn pull_phase(&self, job: DeployJob) -> Result<PulledDeploy> {
         let containers = self.ops.list_containers().await?;
         let matching_images: Vec<String> = containers
             .iter()
@@ -266,13 +295,21 @@ where
         }
 
         let plan = build_restart_plan(&containers, &job.images, &outcomes);
-        self.ops.restart(&plan.restart_units).await?;
-
-        Ok(DeployExecution {
+        Ok(PulledDeploy {
             requested_images: job.images,
             matched_images: plan.matched_images,
             pulled_images: plan.pulled_images,
-            restarted_units: plan.restart_units,
+            restart_units: plan.restart_units,
+        })
+    }
+
+    async fn restart_phase(&self, pulled: PulledDeploy) -> Result<DeployExecution> {
+        self.ops.restart(&pulled.restart_units).await?;
+        Ok(DeployExecution {
+            requested_images: pulled.requested_images,
+            matched_images: pulled.matched_images,
+            pulled_images: pulled.pulled_images,
+            restarted_units: pulled.restart_units,
         })
     }
 }

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use async_trait::async_trait;
 use simplepodmandeploy::{
-    deploy::{DeployExecution, DeployExecutor, DeployJob, OperationExecutor},
+    deploy::{DeployExecution, DeployExecutor, DeployJob, OperationExecutor, PulledDeploy},
     podman::{AutoUpdateContainer, PullOutcome},
 };
 
@@ -71,12 +71,13 @@ async fn real_executor_pulls_matching_images_and_restarts_updated_units() {
     };
     let executor = simplepodmandeploy::deploy::RealDeployExecutor::new(ops);
 
-    let result: DeployExecution = executor
-        .execute(DeployJob {
+    let pulled: PulledDeploy = executor
+        .pull_phase(DeployJob {
             images: vec!["ghcr.io/averyanalex/*".to_string()],
         })
         .await
         .unwrap();
+    let result: DeployExecution = executor.restart_phase(pulled).await.unwrap();
 
     assert_eq!(result.requested_images, vec!["ghcr.io/averyanalex/*"]);
     assert_eq!(

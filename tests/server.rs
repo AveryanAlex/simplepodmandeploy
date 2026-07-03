@@ -7,7 +7,7 @@ use axum::{
 };
 use simplepodmandeploy::{
     auth::{JwtSettings, issue_token},
-    deploy::{DeployCoordinator, DeployExecution, DeployExecutor, DeployJob},
+    deploy::{DeployCoordinator, DeployExecution, DeployExecutor, DeployJob, PulledDeploy},
     server::build_router,
 };
 use tower::ServiceExt;
@@ -17,12 +17,21 @@ struct SuccessExecutor;
 
 #[async_trait]
 impl DeployExecutor for SuccessExecutor {
-    async fn execute(&self, job: DeployJob) -> anyhow::Result<DeployExecution> {
-        Ok(DeployExecution {
+    async fn pull_phase(&self, job: DeployJob) -> anyhow::Result<PulledDeploy> {
+        Ok(PulledDeploy {
             requested_images: job.images,
             matched_images: vec!["ghcr.io/averyanalex/api:main".to_string()],
             pulled_images: vec!["ghcr.io/averyanalex/api:main".to_string()],
-            restarted_units: vec!["container-api.service".to_string()],
+            restart_units: vec!["container-api.service".to_string()],
+        })
+    }
+
+    async fn restart_phase(&self, pulled: PulledDeploy) -> anyhow::Result<DeployExecution> {
+        Ok(DeployExecution {
+            requested_images: pulled.requested_images,
+            matched_images: pulled.matched_images,
+            pulled_images: pulled.pulled_images,
+            restarted_units: pulled.restart_units,
         })
     }
 }
