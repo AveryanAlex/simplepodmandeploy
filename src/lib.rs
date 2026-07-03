@@ -5,4 +5,5 @@ pub mod model;
 pub mod patterns;
 pub mod podman;
 pub mod process;
+pub mod server;
 pub mod systemd;
