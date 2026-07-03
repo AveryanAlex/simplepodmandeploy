@@ -1,0 +1,14 @@
+[Unit]
+Description=Simple Podman webhook deployer
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/simplepodmandeploy.env
+ExecStart=/usr/local/bin/simplepodmandeploy serve --http-addr ${SPD_HTTP_ADDR} --socket-path ${SPD_SOCKET_PATH}
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target
