@@ -1,6 +1,14 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    sync::Arc,
+};
+
+use anyhow::Result;
+use async_trait::async_trait;
+use tokio::sync::{Mutex, oneshot};
 
 use crate::{
+    model::{DeployRequest, DeployResponse, DeployStatus},
     patterns::image_matches_any,
     podman::{AutoUpdateContainer, PullOutcome},
 };
@@ -47,5 +55,174 @@ pub fn build_restart_plan(
         matched_images,
         pulled_images,
         restart_units,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeployJob {
+    pub images: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeployExecution {
+    pub requested_images: Vec<String>,
+    pub matched_images: Vec<String>,
+    pub pulled_images: Vec<String>,
+    pub restarted_units: Vec<String>,
+}
+
+#[async_trait]
+pub trait DeployExecutor: Clone + Send + Sync + 'static {
+    async fn execute(&self, job: DeployJob) -> Result<DeployExecution>;
+}
+
+#[derive(Clone)]
+pub struct DeployCoordinator<E> {
+    executor: E,
+    state: Arc<Mutex<CoordinatorState>>,
+}
+
+struct CoordinatorState {
+    running: bool,
+    queue: VecDeque<QueuedRequest>,
+}
+
+struct QueuedRequest {
+    request: DeployRequest,
+    waiter: Option<oneshot::Sender<Result<DeployResponse, String>>>,
+}
+
+impl<E> DeployCoordinator<E>
+where
+    E: DeployExecutor,
+{
+    pub fn new(executor: E) -> Self {
+        Self {
+            executor,
+            state: Arc::new(Mutex::new(CoordinatorState {
+                running: false,
+                queue: VecDeque::new(),
+            })),
+        }
+    }
+
+    pub async fn submit(&self, request: DeployRequest, wait: bool) -> Result<DeployResponse> {
+        let request = request.normalized()?;
+        let (tx, rx) = if wait {
+            let (tx, rx) = oneshot::channel();
+            (Some(tx), Some(rx))
+        } else {
+            (None, None)
+        };
+
+        let mut state = self.state.lock().await;
+        state.queue.push_back(QueuedRequest {
+            request: request.clone(),
+            waiter: tx,
+        });
+        let should_start = !state.running;
+        if should_start {
+            state.running = true;
+        }
+        drop(state);
+
+        if should_start {
+            let worker = self.clone();
+            tokio::spawn(async move { worker.run_worker().await });
+        }
+
+        if let Some(rx) = rx {
+            match rx.await {
+                Ok(Ok(response)) => Ok(response),
+                Ok(Err(message)) => Ok(failed_response(request.images, message)),
+                Err(_) => Ok(failed_response(
+                    request.images,
+                    "deploy worker stopped before responding".to_string(),
+                )),
+            }
+        } else {
+            Ok(DeployResponse {
+                status: DeployStatus::Queued,
+                requested_images: request.images,
+                matched_images: Vec::new(),
+                pulled_images: Vec::new(),
+                restarted_units: Vec::new(),
+                message: "request queued".to_string(),
+            })
+        }
+    }
+
+    async fn run_worker(self) {
+        loop {
+            let queued = self.drain_queue().await;
+            if queued.is_empty() {
+                let mut state = self.state.lock().await;
+                if state.queue.is_empty() {
+                    state.running = false;
+                    return;
+                }
+                continue;
+            }
+
+            let merged_images = merge_images(&queued);
+            let result = self
+                .executor
+                .execute(DeployJob {
+                    images: merged_images.clone(),
+                })
+                .await;
+            let responses = response_for_result(merged_images, result);
+
+            for item in queued {
+                if let Some(waiter) = item.waiter {
+                    let _ = waiter.send(responses.clone());
+                }
+            }
+        }
+    }
+
+    async fn drain_queue(&self) -> Vec<QueuedRequest> {
+        let mut state = self.state.lock().await;
+        state.queue.drain(..).collect()
+    }
+}
+
+fn merge_images(queued: &[QueuedRequest]) -> Vec<String> {
+    queued
+        .iter()
+        .flat_map(|item| item.request.images.iter().cloned())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+fn response_for_result(
+    requested_images: Vec<String>,
+    result: Result<DeployExecution>,
+) -> Result<DeployResponse, String> {
+    match result {
+        Ok(execution) => Ok(DeployResponse {
+            status: DeployStatus::Completed,
+            requested_images: execution.requested_images,
+            matched_images: execution.matched_images,
+            pulled_images: execution.pulled_images,
+            restarted_units: execution.restarted_units,
+            message: "deploy completed".to_string(),
+        }),
+        Err(err) => Ok(failed_response(
+            requested_images,
+            format!("deploy failed: {err}"),
+        )),
+    }
+}
+
+fn failed_response(requested_images: Vec<String>, message: String) -> DeployResponse {
+    DeployResponse {
+        status: DeployStatus::Failed,
+        requested_images,
+        matched_images: Vec::new(),
+        pulled_images: Vec::new(),
+        restarted_units: Vec::new(),
+        message,
     }
 }
