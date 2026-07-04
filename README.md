@@ -92,3 +92,58 @@ Example units are in `contrib/`:
 - `simplepodmandeploy.service` runs the webhook/socket server.
 - `simplepodmandeploy-trigger.service` triggers an update through the local socket.
 - `simplepodmandeploy.timer` runs the trigger service periodically.
+
+## Nix
+
+Build or run the package from the flake:
+
+```bash
+nix build .#simplepodmandeploy
+nix run .# -- --help
+```
+
+The flake also exports a NixOS module:
+
+```nix
+{
+  inputs.simplepodmandeploy.url = "github:AveryanAlex/simplepodmandeploy";
+
+  outputs = { nixpkgs, simplepodmandeploy, ... }: {
+    nixosConfigurations.host = nixpkgs.lib.nixosSystem {
+      system = "x86_64-linux";
+      modules = [
+        simplepodmandeploy.nixosModules.default
+        ({ ... }: {
+          services.simplepodmandeploy = {
+            enable = true;
+            jwtSecretFile = "/run/secrets/simplepodmandeploy-jwt-secret";
+            httpAddr = "127.0.0.1:8080";
+            socketPath = "/run/simplepodmandeploy.sock";
+
+            trigger = {
+              enable = true;
+              images = [ "*" ];
+
+              # Same systemd calendar syntax used by nix.gc.dates.
+              # This runs every day at 04:00.
+              dates = "04:00";
+              persistent = true;
+            };
+          };
+        })
+      ];
+    };
+  };
+}
+```
+
+`jwtSecretFile` should point at a runtime secret file managed outside the Nix
+store, for example by `sops-nix` or another NixOS secret manager. The module runs
+the server as root and adds `podman` and `systemctl` to the service `PATH`, which
+matches the app's requirement to manage root-owned Podman containers and restart
+their systemd units.
+
+The trigger timer uses systemd calendar expressions, matching the format of
+`nix.gc.dates`. For example, `dates = "04:00";` runs every day at 04:00,
+`dates = "weekly";` runs weekly, and `dates = "*-*-* 04:00:00";` is the
+explicit calendar form for every day at 04:00.
