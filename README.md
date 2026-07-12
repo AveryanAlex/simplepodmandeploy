@@ -11,7 +11,7 @@ may deploy:
 
 ```bash
 export REPLOY_JWT_SECRET='your-server-secret'
-reploy token --image 'ghcr.io/averyanalex/my-app:*'
+reploy token --image 'ghcr.io/averyanalex/my-app:latest'
 ```
 
 Add `REPLOY_URL` and `REPLOY_TOKEN` as GitHub repository secrets. `REPLOY_URL`
@@ -25,7 +25,7 @@ the workflow pushes its container image:
   with:
     url: ${{ secrets.REPLOY_URL }}
     token: ${{ secrets.REPLOY_TOKEN }}
-    images: ghcr.io/averyanalex/my-app:${{ github.sha }}
+    images: ghcr.io/averyanalex/my-app:latest
 ```
 
 The Action waits for deployment to complete and fails the workflow if Reploy
