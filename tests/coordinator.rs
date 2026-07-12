@@ -3,7 +3,7 @@ use std::{
     time::Duration,
 };
 
-use simplepodmandeploy::{
+use reploy::{
     deploy::{DeployCoordinator, DeployExecution, DeployExecutor, DeployJob, PulledDeploy},
     model::{DeployRequest, DeployStatus},
 };

@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use simplepodmandeploy::auth::{JwtSettings, TokenClaims, TokenError, issue_token, verify_token};
+use reploy::auth::{JwtSettings, TokenClaims, TokenError, issue_token, verify_token};
 
 #[test]
 fn issued_token_round_trips_claims() {

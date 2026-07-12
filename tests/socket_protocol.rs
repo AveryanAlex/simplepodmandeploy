@@ -1,4 +1,4 @@
-use simplepodmandeploy::{
+use reploy::{
     model::{DeployRequest, DeployResponse, DeployStatus},
     socket::{SocketRequest, decode_socket_request, encode_socket_request, encode_socket_response},
 };

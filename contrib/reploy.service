@@ -1,0 +1,14 @@
+[Unit]
+Description=Reploy container webhook deployer
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/reploy.env
+ExecStart=/usr/local/bin/reploy serve --http-addr ${REPLOY_HTTP_ADDR} --socket-path ${REPLOY_SOCKET_PATH}
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target

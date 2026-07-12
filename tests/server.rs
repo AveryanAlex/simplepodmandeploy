@@ -5,7 +5,7 @@ use axum::{
     body::Body,
     http::{Request, StatusCode},
 };
-use simplepodmandeploy::{
+use reploy::{
     auth::{JwtSettings, issue_token},
     deploy::{DeployCoordinator, DeployExecution, DeployExecutor, DeployJob, PulledDeploy},
     server::build_router,

@@ -1,7 +1,0 @@
-[Unit]
-Description=Trigger Simple Podman deployer update
-
-[Service]
-Type=oneshot
-EnvironmentFile=/etc/simplepodmandeploy.env
-ExecStart=/usr/local/bin/simplepodmandeploy trigger --mode auto --socket-path ${SPD_SOCKET_PATH} --image '*'

@@ -1,4 +1,4 @@
-use simplepodmandeploy::{
+use reploy::{
     model::DeployRequest,
     patterns::{filter_allowed_patterns, image_matches_any},
 };

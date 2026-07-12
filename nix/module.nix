@@ -7,7 +7,7 @@
 }:
 
 let
-  cfg = config.services.simplepodmandeploy;
+  cfg = config.services.reploy;
 
   inherit (lib)
     concatMapStringsSep
@@ -38,18 +38,18 @@ let
   ) cfg.trigger.images;
 
   exportJwtSecret = optionalString (cfg.jwtSecretFile != null) ''
-    export SPD_JWT_SECRET="$(<${escapeShellArg (toString cfg.jwtSecretFile)})"
+    export REPLOY_JWT_SECRET="$(<${escapeShellArg (toString cfg.jwtSecretFile)})"
   '';
 in
 {
-  options.services.simplepodmandeploy = {
-    enable = mkEnableOption "simplepodmandeploy, a root-owned Podman webhook deployer";
+  options.services.reploy = {
+    enable = mkEnableOption "Reploy, a root-owned Podman webhook deployer";
 
     package = mkOption {
       type = types.package;
-      default = self.packages.${pkgs.stdenv.hostPlatform.system}.simplepodmandeploy;
-      defaultText = literalExpression "simplepodmandeploy.packages.${pkgs.stdenv.hostPlatform.system}.simplepodmandeploy";
-      description = "Package providing the simplepodmandeploy binary.";
+      default = self.packages.${pkgs.stdenv.hostPlatform.system}.reploy;
+      defaultText = literalExpression "reploy.packages.${pkgs.stdenv.hostPlatform.system}.reploy";
+      description = "Package providing the reploy binary.";
     };
 
     httpAddr = mkOption {
@@ -60,7 +60,7 @@ in
 
     socketPath = mkOption {
       type = types.str;
-      default = "/run/simplepodmandeploy.sock";
+      default = "/run/reploy.sock";
       description = "Unix socket path for trusted local trigger requests.";
     };
 
@@ -79,10 +79,10 @@ in
     jwtSecretFile = mkOption {
       type = types.nullOr types.path;
       default = null;
-      example = "/run/secrets/simplepodmandeploy-jwt-secret";
+      example = "/run/secrets/reploy-jwt-secret";
       description = ''
         Runtime file containing the JWT signing secret. The file path is referenced
-        by the systemd unit, and the file contents are exported as SPD_JWT_SECRET
+        by the systemd unit, and the file contents are exported as REPLOY_JWT_SECRET
         immediately before starting the service.
       '';
     };
@@ -90,7 +90,7 @@ in
     environmentFile = mkOption {
       type = types.nullOr types.path;
       default = null;
-      example = "/etc/simplepodmandeploy.env";
+      example = "/etc/reploy.env";
       description = ''
         Optional systemd EnvironmentFile. Use this for compatibility with the
         upstream example environment file; prefer jwtSecretFile for secrets
@@ -106,12 +106,12 @@ in
     };
 
     trigger = {
-      enable = mkEnableOption "a periodic simplepodmandeploy trigger timer";
+      enable = mkEnableOption "a periodic Reploy trigger timer";
 
       images = mkOption {
         type = types.listOf types.str;
         default = [ "*" ];
-        description = "Image patterns passed to `simplepodmandeploy trigger --image`.";
+        description = "Image patterns passed to `reploy trigger --image`.";
       };
 
       dates = mkOption {
@@ -142,22 +142,22 @@ in
     assertions = [
       {
         assertion = cfg.enableHttp || cfg.enableSocket;
-        message = "services.simplepodmandeploy requires at least one listener: enableHttp or enableSocket.";
+        message = "services.reploy requires at least one listener: enableHttp or enableSocket.";
       }
       {
         assertion = cfg.jwtSecretFile != null || cfg.environmentFile != null;
-        message = "services.simplepodmandeploy requires jwtSecretFile or environmentFile containing SPD_JWT_SECRET.";
+        message = "services.reploy requires jwtSecretFile or environmentFile containing REPLOY_JWT_SECRET.";
       }
       {
         assertion = !cfg.trigger.enable || cfg.trigger.images != [ ];
-        message = "services.simplepodmandeploy.trigger.images must contain at least one image pattern.";
+        message = "services.reploy.trigger.images must contain at least one image pattern.";
       }
     ];
 
     environment.systemPackages = [ cfg.package ];
 
-    systemd.services.simplepodmandeploy = {
-      description = "Simple Podman webhook deployer";
+    systemd.services.reploy = {
+      description = "Reploy container webhook deployer";
       wantedBy = [ "multi-user.target" ];
       after = [ "network-online.target" ];
       wants = [ "network-online.target" ];
@@ -168,8 +168,8 @@ in
       ];
 
       environment = {
-        SPD_HTTP_ADDR = cfg.httpAddr;
-        SPD_SOCKET_PATH = cfg.socketPath;
+        REPLOY_HTTP_ADDR = cfg.httpAddr;
+        REPLOY_SOCKET_PATH = cfg.socketPath;
       }
       // cfg.extraEnvironment;
 
@@ -188,8 +188,8 @@ in
       };
     };
 
-    systemd.services.simplepodmandeploy-trigger = mkIf cfg.trigger.enable {
-      description = "Trigger Simple Podman deployer update";
+    systemd.services.reploy-trigger = mkIf cfg.trigger.enable {
+      description = "Trigger a Reploy update";
 
       path = [
         pkgs.podman
@@ -203,8 +203,8 @@ in
       '';
     };
 
-    systemd.timers.simplepodmandeploy-trigger = mkIf cfg.trigger.enable {
-      description = "Periodic Simple Podman deployer update";
+    systemd.timers.reploy-trigger = mkIf cfg.trigger.enable {
+      description = "Periodic Reploy update";
       wantedBy = [ "timers.target" ];
       timerConfig = {
         OnCalendar = cfg.trigger.dates;

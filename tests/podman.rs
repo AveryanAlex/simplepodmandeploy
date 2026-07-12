@@ -1,4 +1,4 @@
-use simplepodmandeploy::{
+use reploy::{
     podman::{AutoUpdateContainer, PullOutcome, containers_from_inspect_json, pull_image},
     process::{FakeCommandRunner, RunOutput},
 };

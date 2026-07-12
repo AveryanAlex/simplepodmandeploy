@@ -3,11 +3,11 @@ use std::{net::SocketAddr, path::PathBuf, time::Duration};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
 pub const DEFAULT_HTTP_ADDR: &str = "127.0.0.1:8080";
-pub const DEFAULT_SOCKET_PATH: &str = "/run/simplepodmandeploy.sock";
+pub const DEFAULT_SOCKET_PATH: &str = "/run/reploy.sock";
 pub const DEFAULT_TOKEN_TTL: &str = "365d";
 
 #[derive(Debug, Clone, Parser, PartialEq, Eq)]
-#[command(name = "simplepodmandeploy")]
+#[command(name = "reploy")]
 #[command(about = "Webhook and CLI deployer for root-owned Podman containers", long_about = None)]
 pub struct Cli {
     #[command(subcommand)]
@@ -27,19 +27,19 @@ pub enum Command {
 #[derive(Debug, Clone, Args, PartialEq, Eq)]
 pub struct ServeArgs {
     /// HTTP bind address for JWT-protected webhooks.
-    #[arg(long, env = "SPD_HTTP_ADDR", default_value = DEFAULT_HTTP_ADDR)]
+    #[arg(long, env = "REPLOY_HTTP_ADDR", default_value = DEFAULT_HTTP_ADDR)]
     pub http_addr: SocketAddr,
 
     /// Unix socket path for trusted local trigger requests.
-    #[arg(long, env = "SPD_SOCKET_PATH", default_value = DEFAULT_SOCKET_PATH)]
+    #[arg(long, env = "REPLOY_SOCKET_PATH", default_value = DEFAULT_SOCKET_PATH)]
     pub socket_path: PathBuf,
 
     /// Disable the HTTP listener.
-    #[arg(long, env = "SPD_DISABLE_HTTP", default_value_t = false)]
+    #[arg(long, env = "REPLOY_DISABLE_HTTP", default_value_t = false)]
     pub disable_http: bool,
 
     /// Disable the unauthenticated local Unix socket listener.
-    #[arg(long, env = "SPD_DISABLE_SOCKET", default_value_t = false)]
+    #[arg(long, env = "REPLOY_DISABLE_SOCKET", default_value_t = false)]
     pub disable_socket: bool,
 }
 
@@ -51,7 +51,7 @@ pub struct TriggerArgs {
     pub images: Vec<String>,
 
     /// Unix socket path used by --mode auto or --mode socket.
-    #[arg(long, env = "SPD_SOCKET_PATH", default_value = DEFAULT_SOCKET_PATH)]
+    #[arg(long, env = "REPLOY_SOCKET_PATH", default_value = DEFAULT_SOCKET_PATH)]
     pub socket_path: PathBuf,
 
     /// Trigger strategy: try socket then direct, require socket, or execute directly.

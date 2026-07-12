@@ -1,6 +1,6 @@
-# simplepodmandeploy
+# Reploy
 
-`simplepodmandeploy` is a small root-owned Podman deployer. It accepts JWT-protected HTTP webhooks or trusted local Unix socket requests, finds running Podman containers marked with `io.containers.autoupdate=registry`, pulls matching images, and restarts affected systemd units in one batch.
+`reploy` is a small root-owned Podman deployer. It accepts JWT-protected HTTP webhooks or trusted local Unix socket requests, finds running Podman containers marked with `io.containers.autoupdate=registry`, pulls matching images, and restarts affected systemd units in one batch.
 
 It is designed for the case where `podman auto-update` is close but not enough: you want webhook-triggered updates, request-scoped image patterns, merged concurrent requests, and one systemd restart operation after all relevant pulls complete.
 
@@ -18,28 +18,28 @@ It is designed for the case where `podman auto-update` is close but not enough: 
 ## Commands
 
 ```bash
-simplepodmandeploy serve
-simplepodmandeploy trigger --image 'ghcr.io/averyanalex/*'
-simplepodmandeploy token --image 'ghcr.io/averyanalex/*' --expires-in 365d
+reploy serve
+reploy trigger --image 'ghcr.io/averyanalex/*'
+reploy token --image 'ghcr.io/averyanalex/*' --expires-in 365d
 ```
 
 ## Environment
 
 ```bash
-SPD_JWT_SECRET='replace-with-a-long-random-secret'
-SPD_HTTP_ADDR='127.0.0.1:8080'
-SPD_SOCKET_PATH='/run/simplepodmandeploy.sock'
+REPLOY_JWT_SECRET='replace-with-a-long-random-secret'
+REPLOY_HTTP_ADDR='127.0.0.1:8080'
+REPLOY_SOCKET_PATH='/run/reploy.sock'
 ```
 
-`SPD_JWT_SECRET` is required by `serve` and `token`.
+`REPLOY_JWT_SECRET` is required by `serve` and `token`.
 
 ## Issue a webhook token
 
 Tokens default to one year when `--expires-in` is omitted.
 
 ```bash
-export SPD_JWT_SECRET='replace-with-a-long-random-secret'
-simplepodmandeploy token --image 'ghcr.io/averyanalex/*'
+export REPLOY_JWT_SECRET='replace-with-a-long-random-secret'
+reploy token --image 'ghcr.io/averyanalex/*'
 ```
 
 The token claim contains allowed image patterns. A webhook request is accepted only when every requested image pattern is allowed by the token.
@@ -47,9 +47,9 @@ The token claim contains allowed image patterns. A webhook request is accepted o
 ## Run the server
 
 ```bash
-sudo SPD_JWT_SECRET='replace-with-a-long-random-secret' simplepodmandeploy serve \
+sudo REPLOY_JWT_SECRET='replace-with-a-long-random-secret' reploy serve \
   --http-addr 0.0.0.0:8080 \
-  --socket-path /run/simplepodmandeploy.sock
+  --socket-path /run/reploy.sock
 ```
 
 ## Trigger by webhook
@@ -66,15 +66,15 @@ curl -X POST 'http://127.0.0.1:8080/deploy' \
 The local trigger first tries the Unix socket so manual runs and systemd timers merge with an already-running server. If the socket is unavailable, `--mode auto` falls back to direct standalone execution.
 
 ```bash
-sudo simplepodmandeploy trigger --image 'ghcr.io/averyanalex/*'
-sudo simplepodmandeploy trigger --mode socket --image 'ghcr.io/averyanalex/*'
-sudo simplepodmandeploy trigger --mode direct --image 'ghcr.io/averyanalex/*'
+sudo reploy trigger --image 'ghcr.io/averyanalex/*'
+sudo reploy trigger --mode socket --image 'ghcr.io/averyanalex/*'
+sudo reploy trigger --mode direct --image 'ghcr.io/averyanalex/*'
 ```
 
 Use `--no-wait` with socket mode to enqueue and return immediately:
 
 ```bash
-sudo simplepodmandeploy trigger --no-wait --image 'ghcr.io/averyanalex/*'
+sudo reploy trigger --no-wait --image 'ghcr.io/averyanalex/*'
 ```
 
 ## Merge behavior
@@ -83,22 +83,22 @@ Only one deploy worker runs at a time. If a request arrives while another reques
 
 ## Restart policy
 
-`simplepodmandeploy` restarts only systemd units whose matching image pull reports a new image. If `podman pull` reports the image is already current, the unit is not restarted.
+`reploy` restarts only systemd units whose matching image pull reports a new image. If `podman pull` reports the image is already current, the unit is not restarted.
 
 ## systemd examples
 
 Example units are in `contrib/`:
 
-- `simplepodmandeploy.service` runs the webhook/socket server.
-- `simplepodmandeploy-trigger.service` triggers an update through the local socket.
-- `simplepodmandeploy.timer` runs the trigger service periodically.
+- `reploy.service` runs the webhook/socket server.
+- `reploy-trigger.service` triggers an update through the local socket.
+- `reploy.timer` runs the trigger service periodically.
 
 ## Nix
 
 Build or run the package from the flake:
 
 ```bash
-nix build .#simplepodmandeploy
+nix build .#reploy
 nix run .# -- --help
 ```
 
@@ -106,19 +106,19 @@ The flake also exports a NixOS module:
 
 ```nix
 {
-  inputs.simplepodmandeploy.url = "github:AveryanAlex/simplepodmandeploy";
+  inputs.reploy.url = "github:AveryanAlex/reploy";
 
-  outputs = { nixpkgs, simplepodmandeploy, ... }: {
+  outputs = { nixpkgs, reploy, ... }: {
     nixosConfigurations.host = nixpkgs.lib.nixosSystem {
       system = "x86_64-linux";
       modules = [
-        simplepodmandeploy.nixosModules.default
+        reploy.nixosModules.default
         ({ ... }: {
-          services.simplepodmandeploy = {
+          services.reploy = {
             enable = true;
-            jwtSecretFile = "/run/secrets/simplepodmandeploy-jwt-secret";
+            jwtSecretFile = "/run/secrets/reploy-jwt-secret";
             httpAddr = "127.0.0.1:8080";
-            socketPath = "/run/simplepodmandeploy.sock";
+            socketPath = "/run/reploy.sock";
 
             trigger = {
               enable = true;

@@ -1,5 +1,5 @@
 [Unit]
-Description=Periodic Simple Podman deployer update
+Description=Periodic Reploy update
 
 [Timer]
 OnBootSec=5min

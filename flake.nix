@@ -18,8 +18,8 @@
         system:
         let
           pkgs = nixpkgs.legacyPackages.${system};
-          simplepodmandeploy = pkgs.rustPlatform.buildRustPackage {
-            pname = "simplepodmandeploy";
+          reploy = pkgs.rustPlatform.buildRustPackage {
+            pname = "reploy";
             version = "0.1.0";
 
             src = lib.fileset.toSource {
@@ -36,37 +36,37 @@
 
             meta = {
               description = "Webhook and CLI deployer for root-owned Podman containers";
-              homepage = "https://github.com/AveryanAlex/simplepodmandeploy";
-              mainProgram = "simplepodmandeploy";
+              homepage = "https://github.com/AveryanAlex/reploy";
+              mainProgram = "reploy";
               platforms = lib.platforms.linux;
             };
           };
         in
         {
-          inherit simplepodmandeploy;
-          default = simplepodmandeploy;
+          inherit reploy;
+          default = reploy;
         }
       );
 
       apps = forAllSystems (system: {
-        simplepodmandeploy = {
+        reploy = {
           type = "app";
-          program = lib.getExe self.packages.${system}.simplepodmandeploy;
-          meta.description = "Run simplepodmandeploy";
+          program = lib.getExe self.packages.${system}.reploy;
+          meta.description = "Run reploy";
         };
-        default = self.apps.${system}.simplepodmandeploy;
+        default = self.apps.${system}.reploy;
       });
 
       checks = forAllSystems (system: {
-        inherit (self.packages.${system}) simplepodmandeploy;
-        default = self.packages.${system}.simplepodmandeploy;
+        inherit (self.packages.${system}) reploy;
+        default = self.packages.${system}.reploy;
       });
 
       overlays.default = final: prev: {
-        simplepodmandeploy = self.packages.${prev.stdenv.hostPlatform.system}.simplepodmandeploy;
+        reploy = self.packages.${prev.stdenv.hostPlatform.system}.reploy;
       };
 
-      nixosModules.simplepodmandeploy = import ./nix/module.nix { inherit self; };
-      nixosModules.default = self.nixosModules.simplepodmandeploy;
+      nixosModules.reploy = import ./nix/module.nix { inherit self; };
+      nixosModules.default = self.nixosModules.reploy;
     };
 }

@@ -1,7 +1,7 @@
 use anyhow::{Result, anyhow};
 use axum::serve;
 use clap::Parser;
-use simplepodmandeploy::{
+use reploy::{
     auth::{JwtSettings, issue_token},
     cli::{Cli, Command as CliCommand, TriggerMode},
     deploy::{DeployCoordinator, RealDeployExecutor, ShellOperations},
@@ -21,8 +21,8 @@ async fn main() -> Result<()> {
 
     match cli.command {
         CliCommand::Serve(args) => {
-            let secret = std::env::var("SPD_JWT_SECRET")
-                .map_err(|_| anyhow!("SPD_JWT_SECRET is required for serve"))?;
+            let secret = std::env::var("REPLOY_JWT_SECRET")
+                .map_err(|_| anyhow!("REPLOY_JWT_SECRET is required for serve"))?;
             let jwt = JwtSettings::try_new(secret)?;
             let executor = RealDeployExecutor::new(ShellOperations::new());
             let coordinator = DeployCoordinator::new(executor);
@@ -95,8 +95,8 @@ async fn main() -> Result<()> {
             }
         }
         CliCommand::Token(args) => {
-            let secret = std::env::var("SPD_JWT_SECRET")
-                .map_err(|_| anyhow!("SPD_JWT_SECRET is required for token"))?;
+            let secret = std::env::var("REPLOY_JWT_SECRET")
+                .map_err(|_| anyhow!("REPLOY_JWT_SECRET is required for token"))?;
             let token = issue_token(&JwtSettings::try_new(secret)?, args.images, args.expires_in)?;
             println!("{token}");
             Ok(())

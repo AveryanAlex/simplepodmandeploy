@@ -1,4 +1,4 @@
-use simplepodmandeploy::{
+use reploy::{
     deploy::{DeployPlan, build_restart_plan},
     podman::{AutoUpdateContainer, PullOutcome},
     process::{FakeCommandRunner, RunOutput},

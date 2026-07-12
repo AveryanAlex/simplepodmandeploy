@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use async_trait::async_trait;
-use simplepodmandeploy::{
+use reploy::{
     deploy::{DeployExecution, DeployExecutor, DeployJob, OperationExecutor, PulledDeploy},
     podman::{AutoUpdateContainer, PullOutcome},
 };
@@ -69,7 +69,7 @@ async fn real_executor_pulls_matching_images_and_restarts_updated_units() {
         .into_iter()
         .collect(),
     };
-    let executor = simplepodmandeploy::deploy::RealDeployExecutor::new(ops);
+    let executor = reploy::deploy::RealDeployExecutor::new(ops);
 
     let pulled: PulledDeploy = executor
         .pull_phase(DeployJob {

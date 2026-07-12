@@ -1,0 +1,7 @@
+[Unit]
+Description=Trigger a Reploy update
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/reploy.env
+ExecStart=/usr/local/bin/reploy trigger --mode auto --socket-path ${REPLOY_SOCKET_PATH} --image '*'
