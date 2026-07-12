@@ -10,7 +10,7 @@ use serde_json::json;
 use crate::{
     auth::{JwtSettings, verify_token},
     deploy::{DeployCoordinator, DeployExecutor},
-    model::DeployRequest,
+    model::{DeployRequest, DeployStatus},
 };
 
 #[derive(Clone)]
@@ -62,7 +62,13 @@ where
     }
 
     match state.coordinator.submit(request, true).await {
-        Ok(response) => (StatusCode::OK, Json(response)).into_response(),
+        Ok(response) => {
+            let status = match response.status {
+                DeployStatus::Failed => StatusCode::INTERNAL_SERVER_ERROR,
+                DeployStatus::Queued | DeployStatus::Completed => StatusCode::OK,
+            };
+            (status, Json(response)).into_response()
+        }
         Err(err) => error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
     }
 }
