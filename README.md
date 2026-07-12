@@ -41,11 +41,25 @@ For the default Podman/systemd backend:
 
 - Linux with systemd
 - Root-owned Podman containers
-- Containers generated/started by systemd so `PODMAN_SYSTEMD_UNIT=<unit>.service` is present in container environment
-- Containers opted in with Podman's auto-update label:
+- Containers generated/started by systemd with a `PODMAN_SYSTEMD_UNIT=<unit>.service` container label
+- Containers opted in with Podman's `io.containers.autoupdate=registry` label
+
+For Quadlet, configure auto-update on the container:
+
+```ini
+[Container]
+AutoUpdate=registry
+```
+
+Quadlet generates the auto-update label and Podman stores the generated service name in the
+container's `PODMAN_SYSTEMD_UNIT` label. Reploy reads both values from the container labels; it
+does not read `PODMAN_SYSTEMD_UNIT` from the workload environment.
+
+For containers created without Quadlet, set both labels:
 
 ```bash
 --label io.containers.autoupdate=registry
+--label PODMAN_SYSTEMD_UNIT=container-example.service
 ```
 
 For the Docker Compose backend:

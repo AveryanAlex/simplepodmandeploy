@@ -33,8 +33,6 @@ struct InspectContainer {
 struct InspectConfig {
     #[serde(rename = "Labels", default)]
     labels: std::collections::BTreeMap<String, String>,
-    #[serde(rename = "Env", default)]
-    env: Vec<String>,
 }
 
 pub fn containers_from_inspect_json(json: &str) -> Result<Vec<AutoUpdateContainer>> {
@@ -50,12 +48,7 @@ fn to_auto_update_container(container: InspectContainer) -> Option<AutoUpdateCon
         return None;
     }
 
-    let systemd_unit = container
-        .config
-        .env
-        .iter()
-        .find_map(|entry| entry.strip_prefix("PODMAN_SYSTEMD_UNIT="))?
-        .to_string();
+    let systemd_unit = container.config.labels.get("PODMAN_SYSTEMD_UNIT")?.clone();
 
     Some(AutoUpdateContainer {
         id: container.id,

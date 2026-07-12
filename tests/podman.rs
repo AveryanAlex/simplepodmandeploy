@@ -12,8 +12,11 @@ fn parses_auto_update_containers_with_systemd_units() {
         "Name": "api",
         "ImageName": "ghcr.io/averyanalex/api:main",
         "Config": {
-          "Labels": { "io.containers.autoupdate": "registry" },
-          "Env": ["PODMAN_SYSTEMD_UNIT=container-api.service", "OTHER=value"]
+          "Labels": {
+            "io.containers.autoupdate": "registry",
+            "PODMAN_SYSTEMD_UNIT": "container-api.service"
+          },
+          "Env": ["PODMAN_SYSTEMD_UNIT=wrong.service", "OTHER=value"]
         }
       },
       {
@@ -21,7 +24,10 @@ fn parses_auto_update_containers_with_systemd_units() {
         "Name": "worker",
         "ImageName": "ghcr.io/averyanalex/worker:main",
         "Config": {
-          "Labels": { "io.containers.autoupdate": "local" },
+          "Labels": {
+            "io.containers.autoupdate": "local",
+            "PODMAN_SYSTEMD_UNIT": "container-worker.service"
+          },
           "Env": ["PODMAN_SYSTEMD_UNIT=container-worker.service"]
         }
       },
@@ -31,7 +37,7 @@ fn parses_auto_update_containers_with_systemd_units() {
         "ImageName": "ghcr.io/averyanalex/missing:main",
         "Config": {
           "Labels": { "io.containers.autoupdate": "registry" },
-          "Env": []
+          "Env": ["PODMAN_SYSTEMD_UNIT=container-missing.service"]
         }
       }
     ]
