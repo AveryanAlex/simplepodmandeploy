@@ -1,7 +1,7 @@
 use std::{path::PathBuf, time::Duration};
 
 use clap::{CommandFactory, Parser};
-use reploy::cli::{Cli, Command, DEFAULT_SOCKET_PATH, TriggerMode};
+use reploy::cli::{Backend, Cli, Command, DEFAULT_SOCKET_PATH, DockerComposePolicy, TriggerMode};
 
 #[test]
 fn clap_definition_is_valid() {
@@ -16,6 +16,8 @@ fn parses_serve_defaults() {
         panic!("expected serve command");
     };
 
+    assert_eq!(args.backend, Backend::Podman);
+    assert_eq!(args.docker_compose_policy, DockerComposePolicy::OptIn);
     assert_eq!(args.http_addr.to_string(), "127.0.0.1:8080");
     assert_eq!(args.socket_path, PathBuf::from(DEFAULT_SOCKET_PATH));
     assert!(!args.disable_http);
@@ -44,9 +46,111 @@ fn parses_trigger_images_and_defaults() {
             "docker.io/library/nginx:latest".to_string(),
         ]
     );
+    assert_eq!(args.backend, Backend::Podman);
+    assert_eq!(args.docker_compose_policy, DockerComposePolicy::OptIn);
     assert_eq!(args.socket_path, PathBuf::from(DEFAULT_SOCKET_PATH));
     assert_eq!(args.mode, TriggerMode::Auto);
     assert!(!args.no_wait);
+}
+
+#[test]
+fn parses_docker_compose_backend_for_serve() {
+    let cli = Cli::parse_from(["reploy", "serve", "--backend", "docker-compose"]);
+
+    let Command::Serve(args) = cli.command else {
+        panic!("expected serve command");
+    };
+
+    assert_eq!(args.backend, Backend::DockerCompose);
+}
+
+#[test]
+fn parses_docker_compose_backend_for_trigger() {
+    let cli = Cli::parse_from([
+        "reploy",
+        "trigger",
+        "--image",
+        "*",
+        "--backend",
+        "docker-compose",
+    ]);
+
+    let Command::Trigger(args) = cli.command else {
+        panic!("expected trigger command");
+    };
+
+    assert_eq!(args.backend, Backend::DockerCompose);
+}
+
+#[test]
+fn parses_docker_compose_opt_out_policy_for_serve() {
+    let cli = Cli::parse_from(["reploy", "serve", "--docker-compose-policy", "opt-out"]);
+
+    let Command::Serve(args) = cli.command else {
+        panic!("expected serve command");
+    };
+
+    assert_eq!(args.docker_compose_policy, DockerComposePolicy::OptOut);
+}
+
+#[test]
+fn parses_docker_compose_opt_out_policy_for_trigger() {
+    let cli = Cli::parse_from([
+        "reploy",
+        "trigger",
+        "--image",
+        "*",
+        "--docker-compose-policy",
+        "opt-out",
+    ]);
+
+    let Command::Trigger(args) = cli.command else {
+        panic!("expected trigger command");
+    };
+
+    assert_eq!(args.docker_compose_policy, DockerComposePolicy::OptOut);
+}
+
+#[test]
+fn backend_uses_reploy_backend_environment_variable() {
+    let command = Cli::command();
+
+    for subcommand_name in ["serve", "trigger"] {
+        let subcommand = command
+            .get_subcommands()
+            .find(|subcommand| subcommand.get_name() == subcommand_name)
+            .unwrap_or_else(|| panic!("missing {subcommand_name} subcommand"));
+        let backend = subcommand
+            .get_arguments()
+            .find(|argument| argument.get_id() == "backend")
+            .unwrap_or_else(|| panic!("missing --backend on {subcommand_name}"));
+
+        assert_eq!(
+            backend.get_env(),
+            Some(std::ffi::OsStr::new("REPLOY_BACKEND"))
+        );
+    }
+}
+
+#[test]
+fn docker_compose_policy_uses_environment_variable() {
+    let command = Cli::command();
+
+    for subcommand_name in ["serve", "trigger"] {
+        let subcommand = command
+            .get_subcommands()
+            .find(|subcommand| subcommand.get_name() == subcommand_name)
+            .unwrap_or_else(|| panic!("missing {subcommand_name} subcommand"));
+        let policy = subcommand
+            .get_arguments()
+            .find(|argument| argument.get_id() == "docker_compose_policy")
+            .unwrap_or_else(|| panic!("missing --docker-compose-policy on {subcommand_name}"));
+
+        assert_eq!(
+            policy.get_env(),
+            Some(std::ffi::OsStr::new("REPLOY_DOCKER_COMPOSE_POLICY"))
+        );
+    }
 }
 
 #[test]

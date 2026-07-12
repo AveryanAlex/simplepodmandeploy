@@ -1,0 +1,19 @@
+services:
+  app:
+    image: ghcr.io/example/my-app:latest
+    labels:
+      io.reploy.autoupdate: registry
+    depends_on:
+      cache:
+        condition: service_healthy
+
+  cache:
+    image: redis:7-alpine
+    labels:
+      # Excludes this service when REPLOY_DOCKER_COMPOSE_POLICY=opt-out.
+      io.reploy.autoupdate: "off"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10

@@ -26,6 +26,8 @@ let
   serveArgs = concatStringsSep " " (
     [
       "serve"
+      "--backend ${escapeShellArg cfg.backend}"
+      "--docker-compose-policy ${escapeShellArg cfg.dockerComposePolicy}"
       "--http-addr ${escapeShellArg cfg.httpAddr}"
       "--socket-path ${escapeShellArg cfg.socketPath}"
     ]
@@ -43,13 +45,35 @@ let
 in
 {
   options.services.reploy = {
-    enable = mkEnableOption "Reploy, a root-owned Podman webhook deployer";
+    enable = mkEnableOption "Reploy container webhook deployer";
 
     package = mkOption {
       type = types.package;
       default = self.packages.${pkgs.stdenv.hostPlatform.system}.reploy;
       defaultText = literalExpression "reploy.packages.${pkgs.stdenv.hostPlatform.system}.reploy";
       description = "Package providing the reploy binary.";
+    };
+
+    backend = mkOption {
+      type = types.enum [
+        "podman"
+        "docker-compose"
+      ];
+      default = "podman";
+      description = "Container deployment backend used by Reploy.";
+    };
+
+    dockerComposePolicy = mkOption {
+      type = types.enum [
+        "opt-in"
+        "opt-out"
+      ];
+      default = "opt-in";
+      description = ''
+        Docker Compose service selection policy. In opt-in mode, services require
+        io.reploy.autoupdate=registry. In opt-out mode, all Compose services are
+        eligible except those with io.reploy.autoupdate=off.
+      '';
     };
 
     httpAddr = mkOption {
@@ -159,15 +183,18 @@ in
     systemd.services.reploy = {
       description = "Reploy container webhook deployer";
       wantedBy = [ "multi-user.target" ];
-      after = [ "network-online.target" ];
-      wants = [ "network-online.target" ];
+      after = [ "network-online.target" ] ++ optional (cfg.backend == "docker-compose") "docker.service";
+      wants = [ "network-online.target" ] ++ optional (cfg.backend == "docker-compose") "docker.service";
 
       path = [
-        pkgs.podman
         pkgs.systemd
-      ];
+      ]
+      ++ optional (cfg.backend == "podman") pkgs.podman
+      ++ optional (cfg.backend == "docker-compose") pkgs.docker;
 
       environment = {
+        REPLOY_BACKEND = cfg.backend;
+        REPLOY_DOCKER_COMPOSE_POLICY = cfg.dockerComposePolicy;
         REPLOY_HTTP_ADDR = cfg.httpAddr;
         REPLOY_SOCKET_PATH = cfg.socketPath;
       }
@@ -192,14 +219,15 @@ in
       description = "Trigger a Reploy update";
 
       path = [
-        pkgs.podman
         pkgs.systemd
-      ];
+      ]
+      ++ optional (cfg.backend == "podman") pkgs.podman
+      ++ optional (cfg.backend == "docker-compose") pkgs.docker;
 
       serviceConfig.Type = "oneshot";
 
       script = ''
-        exec ${lib.getExe cfg.package} trigger --mode auto --socket-path ${escapeShellArg cfg.socketPath} ${triggerImageArgs}
+        exec ${lib.getExe cfg.package} trigger --mode auto --backend ${escapeShellArg cfg.backend} --docker-compose-policy ${escapeShellArg cfg.dockerComposePolicy} --socket-path ${escapeShellArg cfg.socketPath} ${triggerImageArgs}
       '';
     };
 

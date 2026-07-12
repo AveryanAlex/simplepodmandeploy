@@ -3,8 +3,9 @@ use axum::serve;
 use clap::Parser;
 use reploy::{
     auth::{JwtSettings, issue_token},
-    cli::{Cli, Command as CliCommand, TriggerMode},
-    deploy::{DeployCoordinator, RealDeployExecutor, ShellOperations},
+    cli::{Backend, Cli, Command as CliCommand, DockerComposePolicy, ServeArgs, TriggerMode},
+    deploy::{DeployCoordinator, DeployExecutor, RealDeployExecutor, ShellOperations},
+    docker_compose::DockerComposeOperations,
     model::DeployRequest,
     server::build_router,
     socket::{SocketRequest, run_socket_server, submit_socket_request},
@@ -24,39 +25,27 @@ async fn main() -> Result<()> {
             let secret = std::env::var("REPLOY_JWT_SECRET")
                 .map_err(|_| anyhow!("REPLOY_JWT_SECRET is required for serve"))?;
             let jwt = JwtSettings::try_new(secret)?;
-            let executor = RealDeployExecutor::new(ShellOperations::new());
-            let coordinator = DeployCoordinator::new(executor);
 
             if args.disable_http && args.disable_socket {
                 return Err(anyhow!("at least one listener must be enabled"));
             }
 
-            let mut tasks = Vec::new();
-            if !args.disable_http {
-                let app = build_router(jwt, coordinator.clone());
-                let listener = TcpListener::bind(args.http_addr).await?;
-                tasks.push(tokio::spawn(async move {
-                    serve(listener, app).await.map_err(anyhow::Error::from)
-                }));
-            }
-            if !args.disable_socket {
-                tasks.push(tokio::spawn(run_socket_server(
-                    args.socket_path,
-                    coordinator,
-                )));
-            }
-
-            tokio::select! {
-                _ = tokio::signal::ctrl_c() => Ok(()),
-                result = async {
-                    for task in tasks {
-                        task.await??;
-                    }
-                    Ok::<(), anyhow::Error>(())
-                } => result,
+            match args.backend {
+                Backend::Podman => {
+                    let executor = RealDeployExecutor::new(ShellOperations::new());
+                    run_server(args, jwt, executor).await
+                }
+                Backend::DockerCompose => {
+                    let policy = args.docker_compose_policy;
+                    let executor =
+                        RealDeployExecutor::new(DockerComposeOperations::with_policy(policy));
+                    run_server(args, jwt, executor).await
+                }
             }
         }
         CliCommand::Trigger(args) => {
+            let backend = args.backend;
+            let docker_compose_policy = args.docker_compose_policy;
             let request = DeployRequest {
                 images: args.images,
             };
@@ -88,10 +77,10 @@ async fn main() -> Result<()> {
                             println!("{}", serde_json::to_string_pretty(&response)?);
                             Ok(())
                         }
-                        Err(_) => run_direct(request).await,
+                        Err(_) => run_direct(request, backend, docker_compose_policy).await,
                     }
                 }
-                TriggerMode::Direct => run_direct(request).await,
+                TriggerMode::Direct => run_direct(request, backend, docker_compose_policy).await,
             }
         }
         CliCommand::Token(args) => {
@@ -104,8 +93,58 @@ async fn main() -> Result<()> {
     }
 }
 
-async fn run_direct(request: DeployRequest) -> Result<()> {
-    let executor = RealDeployExecutor::new(ShellOperations::new());
+async fn run_server<E>(args: ServeArgs, jwt: JwtSettings, executor: E) -> Result<()>
+where
+    E: DeployExecutor,
+{
+    let coordinator = DeployCoordinator::new(executor);
+
+    let mut tasks = Vec::new();
+    if !args.disable_http {
+        let app = build_router(jwt, coordinator.clone());
+        let listener = TcpListener::bind(args.http_addr).await?;
+        tasks.push(tokio::spawn(async move {
+            serve(listener, app).await.map_err(anyhow::Error::from)
+        }));
+    }
+    if !args.disable_socket {
+        tasks.push(tokio::spawn(run_socket_server(
+            args.socket_path,
+            coordinator,
+        )));
+    }
+
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => Ok(()),
+        result = async {
+            for task in tasks {
+                task.await??;
+            }
+            Ok::<(), anyhow::Error>(())
+        } => result,
+    }
+}
+
+async fn run_direct(
+    request: DeployRequest,
+    backend: Backend,
+    docker_compose_policy: DockerComposePolicy,
+) -> Result<()> {
+    match backend {
+        Backend::Podman => {
+            run_direct_with_executor(request, RealDeployExecutor::new(ShellOperations::new())).await
+        }
+        Backend::DockerCompose => {
+            let operations = DockerComposeOperations::with_policy(docker_compose_policy);
+            run_direct_with_executor(request, RealDeployExecutor::new(operations)).await
+        }
+    }
+}
+
+async fn run_direct_with_executor<E>(request: DeployRequest, executor: E) -> Result<()>
+where
+    E: DeployExecutor,
+{
     let coordinator = DeployCoordinator::new(executor);
     let response = coordinator.submit(request, true).await?;
     println!("{}", serde_json::to_string_pretty(&response)?);

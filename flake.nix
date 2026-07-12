@@ -1,5 +1,5 @@
 {
-  description = "Webhook and CLI deployer for root-owned Podman containers";
+  description = "Webhook and CLI deployer for Podman/systemd and Docker Compose workloads";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
@@ -35,7 +35,7 @@
             cargoLock.lockFile = ./Cargo.lock;
 
             meta = {
-              description = "Webhook and CLI deployer for root-owned Podman containers";
+              description = "Webhook and CLI deployer for Podman/systemd and Docker Compose workloads";
               homepage = "https://github.com/AveryanAlex/reploy";
               mainProgram = "reploy";
               platforms = lib.platforms.linux;

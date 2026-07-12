@@ -1,6 +1,7 @@
 pub mod auth;
 pub mod cli;
 pub mod deploy;
+pub mod docker_compose;
 pub mod model;
 pub mod patterns;
 pub mod podman;

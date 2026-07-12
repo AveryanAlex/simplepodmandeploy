@@ -2,13 +2,15 @@ use std::{net::SocketAddr, path::PathBuf, time::Duration};
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
+pub use crate::docker_compose::DockerComposePolicy;
+
 pub const DEFAULT_HTTP_ADDR: &str = "127.0.0.1:8080";
 pub const DEFAULT_SOCKET_PATH: &str = "/run/reploy.sock";
 pub const DEFAULT_TOKEN_TTL: &str = "365d";
 
 #[derive(Debug, Clone, Parser, PartialEq, Eq)]
 #[command(name = "reploy")]
-#[command(about = "Webhook and CLI deployer for root-owned Podman containers", long_about = None)]
+#[command(about = "Webhook and CLI deployer for containerized services", long_about = None)]
 pub struct Cli {
     #[command(subcommand)]
     pub command: Command,
@@ -26,6 +28,19 @@ pub enum Command {
 
 #[derive(Debug, Clone, Args, PartialEq, Eq)]
 pub struct ServeArgs {
+    /// Deployment backend used to discover and update services.
+    #[arg(long, env = "REPLOY_BACKEND", value_enum, default_value_t = Backend::Podman)]
+    pub backend: Backend,
+
+    /// Service selection policy. Only applies to the docker-compose backend.
+    #[arg(
+        long,
+        env = "REPLOY_DOCKER_COMPOSE_POLICY",
+        value_enum,
+        default_value_t = DockerComposePolicy::OptIn
+    )]
+    pub docker_compose_policy: DockerComposePolicy,
+
     /// HTTP bind address for JWT-protected webhooks.
     #[arg(long, env = "REPLOY_HTTP_ADDR", default_value = DEFAULT_HTTP_ADDR)]
     pub http_addr: SocketAddr,
@@ -50,6 +65,21 @@ pub struct TriggerArgs {
     #[arg(short = 'i', long = "image", required = true, num_args = 1..)]
     pub images: Vec<String>,
 
+    /// Deployment backend used for direct execution and --mode auto fallback.
+    /// Socket requests use the backend selected by the server.
+    #[arg(long, env = "REPLOY_BACKEND", value_enum, default_value_t = Backend::Podman)]
+    pub backend: Backend,
+
+    /// Service selection policy for direct execution and --mode auto fallback.
+    /// Only applies to the docker-compose backend; socket requests use the server's policy.
+    #[arg(
+        long,
+        env = "REPLOY_DOCKER_COMPOSE_POLICY",
+        value_enum,
+        default_value_t = DockerComposePolicy::OptIn
+    )]
+    pub docker_compose_policy: DockerComposePolicy,
+
     /// Unix socket path used by --mode auto or --mode socket.
     #[arg(long, env = "REPLOY_SOCKET_PATH", default_value = DEFAULT_SOCKET_PATH)]
     pub socket_path: PathBuf,
@@ -71,6 +101,15 @@ pub enum TriggerMode {
     Socket,
     /// Run the update directly in this process without coordinating with a server.
     Direct,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+pub enum Backend {
+    /// Manage Podman containers through their systemd units.
+    #[default]
+    Podman,
+    /// Manage services belonging to Docker Compose projects.
+    DockerCompose,
 }
 
 #[derive(Debug, Clone, Args, PartialEq, Eq)]

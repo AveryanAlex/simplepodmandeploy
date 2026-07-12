@@ -1,8 +1,8 @@
 # Reploy
 
-`reploy` is a small root-owned Podman deployer. It accepts JWT-protected HTTP webhooks or trusted local Unix socket requests, finds running Podman containers marked with `io.containers.autoupdate=registry`, pulls matching images, and restarts affected systemd units in one batch.
+`reploy` is a small host-native container deployer. It accepts JWT-protected HTTP webhooks or trusted local Unix socket requests, pulls matching images, and updates the affected workloads. The default `podman` backend restarts systemd-managed Podman containers, while the optional `docker-compose` backend recreates Docker Compose services.
 
-It is designed for the case where `podman auto-update` is close but not enough: you want webhook-triggered updates, request-scoped image patterns, merged concurrent requests, and one systemd restart operation after all relevant pulls complete.
+It is designed for webhook-triggered updates with request-scoped image patterns, merged concurrent requests, and one coordinated restart or recreation phase after all relevant pulls complete.
 
 ## Quick start with GitHub Actions
 
@@ -35,22 +35,68 @@ images, timeout configuration, and outputs.
 
 ## Requirements
 
+Reploy runs directly on the host, not inside the workloads it updates.
+
+For the default Podman/systemd backend:
+
 - Linux with systemd
 - Root-owned Podman containers
 - Containers generated/started by systemd so `PODMAN_SYSTEMD_UNIT=<unit>.service` is present in container environment
-- Containers opt in with the podman auto-update label:
+- Containers opted in with Podman's auto-update label:
 
 ```bash
 --label io.containers.autoupdate=registry
 ```
 
+For the Docker Compose backend:
+
+- A recent Docker Engine and the latest Docker Compose v2 plugin, including support for `docker compose up --wait`
+- Host access to the `docker` CLI and permission to manage the target containers
+- The original Compose files, project directory, environment files, and interpolation environment available to Reploy at their original paths
+- Registry-backed `image:` services; build-only or intentionally local services should not be selected
+- Under the default opt-in policy, services explicitly opted in with Reploy's label:
+
+```yaml
+labels:
+  io.reploy.autoupdate: registry
+```
+
+The value must be exactly `registry`; missing labels and other values are ignored. The Docker Compose backend uses only `io.reploy.autoupdate` for eligibility. Podman's `io.containers.autoupdate` label continues to apply to the Podman backend but has no effect on Compose services.
+
+Docker and Compose do not define a canonical auto-update opt-in label. Compose does automatically add canonical `com.docker.compose.*` metadata labels to its containers; Reploy uses that metadata to identify the project and service, so those labels should not be added manually.
+
+For projects where updating every service is the safer default, select the opt-out policy:
+
+```bash
+reploy serve --backend docker-compose --docker-compose-policy opt-out
+```
+
+Opt-out mode includes every Compose service unless it is explicitly excluded:
+
+```yaml
+labels:
+  io.reploy.autoupdate: "off"
+```
+
+In opt-out mode, mark build-only and local-image services `off`; Reploy deliberately uses `--no-build` and updates registry images only.
+
 ## Commands
 
 ```bash
 reploy serve
+reploy serve --backend docker-compose
 reploy trigger --image 'ghcr.io/averyanalex/*'
 reploy token --image 'ghcr.io/averyanalex/*' --expires-in 365d
 ```
+
+`podman` is the default backend. Select Docker Compose with the command-line argument above or with an environment variable:
+
+```bash
+REPLOY_BACKEND=docker-compose reploy serve
+reploy trigger --mode direct --backend docker-compose --image 'ghcr.io/example/*'
+```
+
+Socket triggers always use the backend and Compose policy selected by the running server. The trigger's backend arguments apply only to direct execution and the direct fallback in `--mode auto`.
 
 ## Environment
 
@@ -58,9 +104,11 @@ reploy token --image 'ghcr.io/averyanalex/*' --expires-in 365d
 REPLOY_JWT_SECRET='replace-with-a-long-random-secret'
 REPLOY_HTTP_ADDR='127.0.0.1:8080'
 REPLOY_SOCKET_PATH='/run/reploy.sock'
+REPLOY_BACKEND='docker-compose'
+REPLOY_DOCKER_COMPOSE_POLICY='opt-out'
 ```
 
-`REPLOY_JWT_SECRET` is required by `serve` and `token`.
+`REPLOY_JWT_SECRET` is required by `serve` and `token`. `REPLOY_DOCKER_COMPOSE_POLICY` defaults to `opt-in`.
 
 ## Issue a webhook token
 
@@ -111,11 +159,17 @@ sudo reploy trigger --no-wait --image 'ghcr.io/averyanalex/*'
 
 ## Merge behavior
 
-Only one deploy worker runs at a time. If a request arrives while another request is processing, it is queued and merged into the next deploy cycle. Requests that arrive before the restart phase are pulled before the final restart, avoiding repeated systemd restarts for closely spaced image updates.
+Only one deploy worker runs at a time. If a request arrives while another request is processing, it is queued and merged into the next deploy cycle. Requests that arrive before the restart phase are pulled before the final restart or recreation, avoiding repeated update operations for closely spaced image changes.
 
 ## Restart policy
 
-`reploy` restarts only systemd units whose matching image pull reports a new image. If `podman pull` reports the image is already current, the unit is not restarted.
+With the Podman/systemd backend, `reploy` restarts only systemd units whose matching image pull reports a new image. If `podman pull` reports the image is already current, the unit is not restarted.
+
+With the Docker Compose backend, Reploy groups changed services by Compose project and runs the equivalent of `docker compose up -d --wait` for the affected services. It does not use `--no-deps`, so Compose starts missing dependencies, follows `depends_on` ordering and conditions, and waits for services to be running or healthy. Already-running unchanged dependencies are normally left in place. Dependencies between separate Compose projects cannot be inferred or ordered automatically.
+
+An `off` label prevents Reploy from pulling or directly targeting that service. Compose may still start or reconcile it when it is required as a dependency of an affected service; this is necessary for Compose dependency semantics to remain intact.
+
+Compose recreation depends on the original project configuration remaining available. Keep the Compose files and referenced environment files at the paths recorded in the containers' Compose metadata, and run Reploy with the environment needed to reproduce any variable interpolation used when the project was created.
 
 ## systemd examples
 
@@ -124,6 +178,7 @@ Example units are in `contrib/`:
 - `reploy.service` runs the webhook/socket server.
 - `reploy-trigger.service` triggers an update through the local socket.
 - `reploy.timer` runs the trigger service periodically.
+- `docker-compose.example.yaml` shows the Docker Compose opt-in and opt-out labels with a health-checked dependency.
 
 ## Nix
 
@@ -149,6 +204,7 @@ The flake also exports a NixOS module:
           services.reploy = {
             enable = true;
             jwtSecretFile = "/run/secrets/reploy-jwt-secret";
+            backend = "podman";
             httpAddr = "127.0.0.1:8080";
             socketPath = "/run/reploy.sock";
 
@@ -169,11 +225,22 @@ The flake also exports a NixOS module:
 }
 ```
 
+For Docker Compose, select the backend and label policy in the same module:
+
+```nix
+services.reploy = {
+  enable = true;
+  jwtSecretFile = "/run/secrets/reploy-jwt-secret";
+  backend = "docker-compose";
+  dockerComposePolicy = "opt-in";
+};
+```
+
 `jwtSecretFile` should point at a runtime secret file managed outside the Nix
 store, for example by `sops-nix` or another NixOS secret manager. The module runs
-the server as root and adds `podman` and `systemctl` to the service `PATH`, which
-matches the app's requirement to manage root-owned Podman containers and restart
-their systemd units.
+the server as root and adds the selected backend CLI to the service `PATH`:
+`podman` and `systemctl` for the default backend, or the Docker CLI with its
+Compose plugin for Docker Compose.
 
 The trigger timer uses systemd calendar expressions, matching the format of
 `nix.gc.dates`. For example, `dates = "04:00";` runs every day at 04:00,
