@@ -4,6 +4,35 @@
 
 It is designed for the case where `podman auto-update` is close but not enough: you want webhook-triggered updates, request-scoped image patterns, merged concurrent requests, and one systemd restart operation after all relevant pulls complete.
 
+## Quick start with GitHub Actions
+
+On the Reploy host, issue a token restricted to the image that the repository
+may deploy:
+
+```bash
+export REPLOY_JWT_SECRET='your-server-secret'
+reploy token --image 'ghcr.io/averyanalex/my-app:*'
+```
+
+Add `REPLOY_URL` and `REPLOY_TOKEN` as GitHub repository secrets. `REPLOY_URL`
+must be the full deploy endpoint, for example
+`https://reploy.example.com/deploy`. Then add this copy-paste-ready step after
+the workflow pushes its container image:
+
+```yaml
+- name: Deploy with Reploy
+  uses: AveryanAlex/reploy-action@v1
+  with:
+    url: ${{ secrets.REPLOY_URL }}
+    token: ${{ secrets.REPLOY_TOKEN }}
+    images: ghcr.io/averyanalex/my-app:${{ github.sha }}
+```
+
+The Action waits for deployment to complete and fails the workflow if Reploy
+rejects the request or reports a deployment failure. See
+[`reploy-action`](https://github.com/AveryanAlex/reploy-action) for multiple
+images, timeout configuration, and outputs.
+
 ## Requirements
 
 - Linux with systemd
@@ -60,6 +89,9 @@ curl -X POST 'http://127.0.0.1:8080/deploy' \
   -H 'Content-Type: application/json' \
   -d '{"images":["ghcr.io/averyanalex/*"]}'
 ```
+
+The endpoint returns HTTP 200 when deployment completes and HTTP 500 with a
+structured deployment response when pulling images or restarting units fails.
 
 ## Trigger locally
 
