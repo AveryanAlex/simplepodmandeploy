@@ -210,7 +210,7 @@ Only one deploy worker runs at a time. If a request arrives while another reques
 
 ## Restart policy
 
-With the Podman/systemd backend, `reploy` compares the local image ID with the ID returned by `podman pull --quiet` and restarts only systemd units whose image ID changed. If the IDs match, the unit is not restarted.
+With the Podman/systemd backend, `reploy` compares each running container's image ID with the ID returned by `podman pull --quiet` and restarts only systemd units whose running image differs. This also recovers a pulled-but-not-restarted image after an earlier deployment failure.
 
 With the Docker Compose backend, Reploy groups changed services by Compose project and runs the equivalent of `docker compose up -d --wait` for the affected services. It does not use `--no-deps`, so Compose starts missing dependencies, follows `depends_on` ordering and conditions, and waits for services to be running or healthy. Already-running unchanged dependencies are normally left in place. Dependencies between separate Compose projects cannot be inferred or ordered automatically.
 

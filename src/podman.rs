@@ -1,13 +1,14 @@
 use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 
-use crate::process::{CommandRunner, FakeCommandRunner, RunOutput};
+use crate::process::{CommandRunner, FakeCommandRunner};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AutoUpdateContainer {
     pub id: String,
     pub name: String,
     pub image: String,
+    pub image_id: String,
     pub systemd_unit: String,
 }
 
@@ -26,6 +27,8 @@ struct InspectContainer {
     name: String,
     #[serde(rename = "ImageName")]
     image_name: String,
+    #[serde(rename = "Image")]
+    image_id: String,
     #[serde(rename = "Config")]
     config: InspectConfig,
 }
@@ -55,6 +58,7 @@ fn to_auto_update_container(container: InspectContainer) -> Option<AutoUpdateCon
         id: container.id,
         name: container.name,
         image: container.image_name,
+        image_id: container.image_id,
         systemd_unit,
     })
 }
@@ -86,56 +90,22 @@ pub async fn list_auto_update_containers(
     containers_from_inspect_json(&inspect.stdout)
 }
 
-pub async fn pull_image(runner: &FakeCommandRunner, image: &str) -> Result<PullOutcome> {
-    let before = inspected_image_id(
-        runner
-            .run("podman", ["image", "inspect", "--format", "{{.Id}}", image])
-            .await?,
-    )?;
-    let after = runner.run("podman", ["pull", "--quiet", image]).await?;
+pub async fn pull_image(runner: &FakeCommandRunner, image: &str) -> Result<String> {
+    let pulled = runner
+        .run("podman", ["pull", "--quiet", image])
+        .await?
+        .ensure_success("podman pull")?;
 
-    classify_pull_ids(before, after)
+    parse_image_id(&pulled.stdout, "podman pull")
 }
 
-pub async fn pull_image_real(runner: &CommandRunner, image: &str) -> Result<PullOutcome> {
-    let before = inspected_image_id(
-        runner
-            .run("podman", ["image", "inspect", "--format", "{{.Id}}", image])
-            .await?,
-    )?;
-    let after = runner.run("podman", ["pull", "--quiet", image]).await?;
+pub async fn pull_image_real(runner: &CommandRunner, image: &str) -> Result<String> {
+    let pulled = runner
+        .run("podman", ["pull", "--quiet", image])
+        .await?
+        .ensure_success("podman pull")?;
 
-    classify_pull_ids(before, after)
-}
-
-fn classify_pull_ids(before: Option<String>, after: RunOutput) -> Result<PullOutcome> {
-    let after = after.ensure_success("podman pull")?;
-    let after = parse_image_id(&after.stdout, "podman pull")?;
-
-    Ok(match before {
-        Some(before) if before == after => PullOutcome::Unchanged,
-        _ => PullOutcome::Updated,
-    })
-}
-
-fn inspected_image_id(output: RunOutput) -> Result<Option<String>> {
-    if output.status != 0 {
-        if output
-            .stderr
-            .to_ascii_lowercase()
-            .contains("image not known")
-        {
-            return Ok(None);
-        }
-
-        return Err(anyhow!(
-            "podman image inspect exited with status {}: {}",
-            output.status,
-            output.stderr.trim()
-        ));
-    }
-
-    parse_image_id(&output.stdout, "podman image inspect").map(Some)
+    parse_image_id(&pulled.stdout, "podman pull")
 }
 
 fn parse_image_id(stdout: &str, command: &str) -> Result<String> {

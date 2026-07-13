@@ -10,6 +10,7 @@ fn container(name: &str, image: &str, unit: &str) -> AutoUpdateContainer {
         id: format!("{name}-id"),
         name: name.to_string(),
         image: image.to_string(),
+        image_id: format!("{name}-image-id"),
         systemd_unit: unit.to_string(),
     }
 }

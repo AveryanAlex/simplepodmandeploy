@@ -58,6 +58,25 @@ pub fn build_restart_plan(
     }
 }
 
+fn pull_outcome_for_running_containers(
+    containers: &[AutoUpdateContainer],
+    image: &str,
+    pulled_image_id: &str,
+) -> PullOutcome {
+    let pulled_image_id = normalized_image_id(pulled_image_id);
+    if containers.iter().any(|container| {
+        container.image == image && normalized_image_id(&container.image_id) != pulled_image_id
+    }) {
+        PullOutcome::Updated
+    } else {
+        PullOutcome::Unchanged
+    }
+}
+
+fn normalized_image_id(image_id: &str) -> &str {
+    image_id.strip_prefix("sha256:").unwrap_or(image_id)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeployJob {
     pub images: Vec<String>,
@@ -358,7 +377,7 @@ fn failed_response(requested_images: Vec<String>, message: String) -> DeployResp
 #[async_trait]
 pub trait OperationExecutor: Clone + Send + Sync + 'static {
     async fn list_containers(&self) -> Result<Vec<AutoUpdateContainer>>;
-    async fn pull(&self, image: &str) -> Result<PullOutcome>;
+    async fn pull(&self, image: &str) -> Result<String>;
     async fn restart(&self, units: &[String]) -> Result<()>;
 }
 
@@ -415,7 +434,8 @@ where
                 current,
                 total,
             });
-            let outcome = self.ops.pull(image).await?;
+            let pulled_image_id = self.ops.pull(image).await?;
+            let outcome = pull_outcome_for_running_containers(&containers, image, &pulled_image_id);
             progress.emit(DeployEvent::PullCompleted {
                 image: image.clone(),
                 outcome,
@@ -474,7 +494,7 @@ impl OperationExecutor for ShellOperations {
         crate::podman::list_auto_update_containers(&self.runner).await
     }
 
-    async fn pull(&self, image: &str) -> Result<PullOutcome> {
+    async fn pull(&self, image: &str) -> Result<String> {
         crate::podman::pull_image_real(&self.runner, image).await
     }
 

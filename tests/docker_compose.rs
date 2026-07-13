@@ -252,7 +252,7 @@ async fn pull_compares_image_ids_instead_of_parsing_docker_pull_text() {
 }
 
 #[tokio::test]
-async fn operations_recreate_when_running_container_is_older_than_an_already_pulled_tag() {
+async fn operations_return_the_pulled_image_id() {
     let runner = FakeCommandRunner::new(vec![
         RunOutput::success("api-id\n", ""),
         RunOutput::success(INSPECT_JSON, ""),
@@ -263,9 +263,9 @@ async fn operations_recreate_when_running_container_is_older_than_an_already_pul
     let operations = DockerComposeOperations::with_runner(runner);
     operations.list_containers().await.unwrap();
 
-    let outcome = operations.pull("ghcr.io/example/api:main").await.unwrap();
+    let image_id = operations.pull("ghcr.io/example/api:main").await.unwrap();
 
-    assert_eq!(outcome, PullOutcome::Updated);
+    assert_eq!(image_id, "sha256:new");
 }
 
 #[tokio::test]

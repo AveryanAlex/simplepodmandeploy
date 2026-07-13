@@ -371,7 +371,6 @@ pub struct DockerComposeOperations<R = CommandRunner> {
     runner: R,
     policy: DockerComposePolicy,
     targets: Arc<Mutex<BTreeMap<String, ComposeContainer>>>,
-    running_image_ids: Arc<Mutex<BTreeMap<String, BTreeSet<String>>>>,
 }
 
 impl DockerComposeOperations<CommandRunner> {
@@ -400,7 +399,6 @@ impl<R> DockerComposeOperations<R> {
             runner,
             policy,
             targets: Arc::new(Mutex::new(BTreeMap::new())),
-            running_image_ids: Arc::new(Mutex::new(BTreeMap::new())),
         }
     }
 }
@@ -412,19 +410,11 @@ where
 {
     async fn list_containers(&self) -> Result<Vec<AutoUpdateContainer>> {
         let containers = list_auto_update_containers(&self.runner, self.policy).await?;
-        let mut running_image_ids: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-        for container in &containers {
-            running_image_ids
-                .entry(container.image.clone())
-                .or_default()
-                .insert(container.image_id.clone());
-        }
         let targets = containers
             .iter()
             .map(|container| (container.restart_target(), container.clone()))
             .collect();
         *self.targets.lock().unwrap() = targets;
-        *self.running_image_ids.lock().unwrap() = running_image_ids;
 
         Ok(containers
             .into_iter()
@@ -434,27 +424,16 @@ where
                     id: container.id,
                     name: container.name,
                     image: container.image,
+                    image_id: container.image_id,
                     systemd_unit: restart_target,
                 }
             })
             .collect())
     }
 
-    async fn pull(&self, image: &str) -> Result<PullOutcome> {
-        let running_ids = self
-            .running_image_ids
-            .lock()
-            .unwrap()
-            .get(image)
-            .cloned()
-            .with_context(|| format!("running image IDs for {image:?} were not discovered"))?;
+    async fn pull(&self, image: &str) -> Result<String> {
         let (_before, after) = pull_and_inspect_image(&self.runner, image).await?;
-
-        Ok(if running_ids.len() == 1 && running_ids.contains(&after) {
-            PullOutcome::Unchanged
-        } else {
-            PullOutcome::Updated
-        })
+        Ok(after)
     }
 
     async fn restart(&self, targets: &[String]) -> Result<()> {
