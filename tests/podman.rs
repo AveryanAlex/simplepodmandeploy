@@ -57,11 +57,11 @@ fn parses_auto_update_containers_with_systemd_units() {
 }
 
 #[tokio::test]
-async fn pull_image_reports_updated_when_output_says_newer_image() {
-    let runner = FakeCommandRunner::new(vec![RunOutput::success(
-        "Trying to pull ghcr.io/averyanalex/api:main...\nWriting manifest to image destination\n",
-        "",
-    )]);
+async fn pull_image_reports_updated_when_image_id_changes() {
+    let runner = FakeCommandRunner::new(vec![
+        RunOutput::success("old-image-id\n", ""),
+        RunOutput::success("new-image-id\n", ""),
+    ]);
 
     let outcome = pull_image(&runner, "ghcr.io/averyanalex/api:main")
         .await
@@ -70,20 +70,64 @@ async fn pull_image_reports_updated_when_output_says_newer_image() {
     assert_eq!(outcome, PullOutcome::Updated);
     assert_eq!(
         runner.commands(),
-        vec![vec!["podman", "pull", "ghcr.io/averyanalex/api:main"]]
+        vec![
+            vec![
+                "podman",
+                "image",
+                "inspect",
+                "--format",
+                "{{.Id}}",
+                "ghcr.io/averyanalex/api:main",
+            ],
+            vec!["podman", "pull", "--quiet", "ghcr.io/averyanalex/api:main",],
+        ]
     );
 }
 
 #[tokio::test]
-async fn pull_image_reports_unchanged_when_image_is_current() {
-    let runner = FakeCommandRunner::new(vec![RunOutput::success(
-        "Trying to pull docker.io/library/nginx:latest...\nImage is up to date\n",
-        "",
-    )]);
+async fn pull_image_reports_unchanged_when_image_id_is_current() {
+    let runner = FakeCommandRunner::new(vec![
+        RunOutput::success("sha256:f225cd34b293\n", ""),
+        RunOutput::success("f225cd34b293\n", ""),
+    ]);
 
     let outcome = pull_image(&runner, "docker.io/library/nginx:latest")
         .await
         .unwrap();
 
     assert_eq!(outcome, PullOutcome::Unchanged);
+}
+
+#[tokio::test]
+async fn pull_image_reports_updated_when_image_was_not_present() {
+    let runner = FakeCommandRunner::new(vec![
+        RunOutput {
+            status: 125,
+            stdout: String::new(),
+            stderr: "Error: ghcr.io/averyanalex/api:main: image not known\n".to_string(),
+        },
+        RunOutput::success("new-image-id\n", ""),
+    ]);
+
+    let outcome = pull_image(&runner, "ghcr.io/averyanalex/api:main")
+        .await
+        .unwrap();
+
+    assert_eq!(outcome, PullOutcome::Updated);
+}
+
+#[tokio::test]
+async fn pull_image_propagates_unexpected_inspect_failure() {
+    let runner = FakeCommandRunner::new(vec![RunOutput {
+        status: 125,
+        stdout: String::new(),
+        stderr: "Error: permission denied\n".to_string(),
+    }]);
+
+    let error = pull_image(&runner, "ghcr.io/averyanalex/api:main")
+        .await
+        .unwrap_err();
+
+    assert!(error.to_string().contains("permission denied"));
+    assert_eq!(runner.commands().len(), 1);
 }
