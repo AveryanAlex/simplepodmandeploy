@@ -59,6 +59,9 @@
 
       checks = forAllSystems (system: {
         inherit (self.packages.${system}) reploy;
+        module = import ./nix/module-test.nix {
+          inherit self nixpkgs system;
+        };
         default = self.packages.${system}.reploy;
       });
 

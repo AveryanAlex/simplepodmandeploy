@@ -122,7 +122,7 @@ REPLOY_BACKEND='docker-compose'
 REPLOY_DOCKER_COMPOSE_POLICY='opt-out'
 ```
 
-`REPLOY_JWT_SECRET` is required by `serve` and `token`. `REPLOY_DOCKER_COMPOSE_POLICY` defaults to `opt-in`.
+`REPLOY_JWT_SECRET` is required by `serve` when HTTP is enabled and is always required by `token`. A socket-only server does not need it. `REPLOY_DOCKER_COMPOSE_POLICY` defaults to `opt-in`.
 
 ## Issue a webhook token
 
@@ -287,9 +287,17 @@ services.reploy = {
 store, for example by `sops-nix` or another NixOS secret manager. The module runs
 the server as root and adds the selected backend CLI to the service `PATH`:
 `podman` and `systemctl` for the default backend, or the Docker CLI with its
-Compose plugin for Docker Compose.
+Compose plugin for Docker Compose. The JWT secret is required only when
+`enableHttp = true`; a socket-only configuration can omit both `jwtSecretFile`
+and `environmentFile`.
+
+The server service uses `UMask=0077`, so its Unix socket is root-only by default.
+Registry authentication such as `REGISTRY_AUTH_FILE` can still be supplied with
+`environmentFile` or `extraEnvironment` and remains available to every Podman
+pull performed by the server.
 
 The trigger timer uses systemd calendar expressions, matching the format of
 `nix.gc.dates`. For example, `dates = "04:00";` runs every day at 04:00,
 `dates = "weekly";` runs weekly, and `dates = "*-*-* 04:00:00";` is the
-explicit calendar form for every day at 04:00.
+explicit calendar form for every day at 04:00. Timer invocations require and run
+after `reploy.service`, and use socket-only trigger mode without direct fallback.

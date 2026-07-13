@@ -39,7 +39,12 @@ let
     image: "--image ${escapeShellArg image}"
   ) cfg.trigger.images;
 
-  exportJwtSecret = optionalString (cfg.jwtSecretFile != null) ''
+  jwtSecretConfigured =
+    cfg.jwtSecretFile != null
+    || cfg.environmentFile != null
+    || ((cfg.extraEnvironment.REPLOY_JWT_SECRET or "") != "");
+
+  exportJwtSecret = optionalString (cfg.enableHttp && cfg.jwtSecretFile != null) ''
     export REPLOY_JWT_SECRET="$(<${escapeShellArg (toString cfg.jwtSecretFile)})"
   '';
 in
@@ -105,9 +110,10 @@ in
       default = null;
       example = "/run/secrets/reploy-jwt-secret";
       description = ''
-        Runtime file containing the JWT signing secret. The file path is referenced
-        by the systemd unit, and the file contents are exported as REPLOY_JWT_SECRET
-        immediately before starting the service.
+        Runtime file containing the JWT signing secret used by the HTTP listener.
+        The file path is referenced by the systemd unit, and the file contents are
+        exported as REPLOY_JWT_SECRET immediately before starting the service.
+        This is not required when enableHttp is false.
       '';
     };
 
@@ -116,9 +122,10 @@ in
       default = null;
       example = "/etc/reploy.env";
       description = ''
-        Optional systemd EnvironmentFile. Use this for compatibility with the
-        upstream example environment file; prefer jwtSecretFile for secrets
-        managed by NixOS secret managers.
+        Optional systemd EnvironmentFile applied to the Reploy server. It may
+        provide REPLOY_JWT_SECRET for HTTP compatibility and registry settings
+        such as REGISTRY_AUTH_FILE for all server-side Podman pulls. Prefer
+        jwtSecretFile for JWT secrets managed by NixOS secret managers.
       '';
     };
 
@@ -169,12 +176,16 @@ in
         message = "services.reploy requires at least one listener: enableHttp or enableSocket.";
       }
       {
-        assertion = cfg.jwtSecretFile != null || cfg.environmentFile != null;
-        message = "services.reploy requires jwtSecretFile or environmentFile containing REPLOY_JWT_SECRET.";
+        assertion = !cfg.enableHttp || jwtSecretConfigured;
+        message = "services.reploy HTTP requires a non-empty REPLOY_JWT_SECRET via jwtSecretFile, environmentFile, or extraEnvironment.";
       }
       {
         assertion = !cfg.trigger.enable || cfg.trigger.images != [ ];
         message = "services.reploy.trigger.images must contain at least one image pattern.";
+      }
+      {
+        assertion = !cfg.trigger.enable || cfg.enableSocket;
+        message = "services.reploy.trigger requires services.reploy.enableSocket because timer triggers use socket mode.";
       }
     ];
 
@@ -209,6 +220,7 @@ in
         Type = "simple";
         Restart = "on-failure";
         RestartSec = "5s";
+        UMask = "0077";
       }
       // optionalAttrs (cfg.environmentFile != null) {
         EnvironmentFile = cfg.environmentFile;
@@ -217,17 +229,13 @@ in
 
     systemd.services.reploy-trigger = mkIf cfg.trigger.enable {
       description = "Trigger a Reploy update";
-
-      path = [
-        pkgs.systemd
-      ]
-      ++ optional (cfg.backend == "podman") pkgs.podman
-      ++ optional (cfg.backend == "docker-compose") pkgs.docker;
+      requires = [ "reploy.service" ];
+      after = [ "reploy.service" ];
 
       serviceConfig.Type = "oneshot";
 
       script = ''
-        exec ${lib.getExe cfg.package} trigger --mode auto --backend ${escapeShellArg cfg.backend} --docker-compose-policy ${escapeShellArg cfg.dockerComposePolicy} --socket-path ${escapeShellArg cfg.socketPath} ${triggerImageArgs}
+        exec ${lib.getExe cfg.package} trigger --mode socket --socket-path ${escapeShellArg cfg.socketPath} ${triggerImageArgs}
       '';
     };
 

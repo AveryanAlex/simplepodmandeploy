@@ -33,13 +33,13 @@ async fn main() -> Result<()> {
 
     match cli.command {
         CliCommand::Serve(args) => {
-            let secret = std::env::var("REPLOY_JWT_SECRET")
-                .map_err(|_| anyhow!("REPLOY_JWT_SECRET is required for serve"))?;
-            let jwt = JwtSettings::try_new(secret)?;
-
             if args.disable_http && args.disable_socket {
                 return Err(anyhow!("at least one listener must be enabled"));
             }
+            let jwt = jwt_settings_for_serve(
+                !args.disable_http,
+                std::env::var("REPLOY_JWT_SECRET").ok(),
+            )?;
 
             match args.backend {
                 Backend::Podman => {
@@ -56,13 +56,30 @@ async fn main() -> Result<()> {
         }
         CliCommand::Trigger(args) => run_trigger(args).await,
         CliCommand::Token(args) => {
-            let secret = std::env::var("REPLOY_JWT_SECRET")
-                .map_err(|_| anyhow!("REPLOY_JWT_SECRET is required for token"))?;
-            let token = issue_token(&JwtSettings::try_new(secret)?, args.images, args.expires_in)?;
+            let jwt = jwt_settings_for_token(std::env::var("REPLOY_JWT_SECRET").ok())?;
+            let token = issue_token(&jwt, args.images, args.expires_in)?;
             println!("{token}");
             Ok(())
         }
     }
+}
+
+fn jwt_settings_for_serve(
+    http_enabled: bool,
+    secret: Option<String>,
+) -> Result<Option<JwtSettings>> {
+    if !http_enabled {
+        return Ok(None);
+    }
+
+    let secret = secret
+        .ok_or_else(|| anyhow!("REPLOY_JWT_SECRET is required for serve when HTTP is enabled"))?;
+    Ok(Some(JwtSettings::try_new(secret)?))
+}
+
+fn jwt_settings_for_token(secret: Option<String>) -> Result<JwtSettings> {
+    let secret = secret.ok_or_else(|| anyhow!("REPLOY_JWT_SECRET is required for token"))?;
+    Ok(JwtSettings::try_new(secret)?)
 }
 
 async fn run_trigger(args: TriggerArgs) -> Result<()> {
@@ -184,7 +201,7 @@ async fn render_socket_events(
     terminal.ok_or_else(|| anyhow!("socket progress stream ended without a terminal response"))
 }
 
-async fn run_server<E>(args: ServeArgs, jwt: JwtSettings, executor: E) -> Result<()>
+async fn run_server<E>(args: ServeArgs, jwt: Option<JwtSettings>, executor: E) -> Result<()>
 where
     E: DeployExecutor,
 {
@@ -192,6 +209,7 @@ where
 
     let mut tasks = Vec::new();
     if !args.disable_http {
+        let jwt = jwt.ok_or_else(|| anyhow!("JWT settings missing for enabled HTTP listener"))?;
         let app = build_router(jwt, coordinator.clone());
         let listener = TcpListener::bind(args.http_addr).await?;
         tasks.push(tokio::spawn(async move {
@@ -318,4 +336,35 @@ fn ensure_deploy_succeeded(response: &DeployResponse) -> Result<()> {
         bail!(response.message.clone());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{jwt_settings_for_serve, jwt_settings_for_token};
+
+    #[test]
+    fn socket_only_serve_does_not_require_jwt_secret() {
+        assert!(jwt_settings_for_serve(false, None).unwrap().is_none());
+    }
+
+    #[test]
+    fn http_serve_requires_jwt_secret() {
+        let error = jwt_settings_for_serve(true, None).unwrap_err();
+
+        assert!(error.to_string().contains("when HTTP is enabled"));
+    }
+
+    #[test]
+    fn http_serve_rejects_empty_jwt_secret() {
+        let error = jwt_settings_for_serve(true, Some("   ".to_string())).unwrap_err();
+
+        assert!(error.to_string().contains("must not be empty"));
+    }
+
+    #[test]
+    fn token_still_requires_jwt_secret() {
+        let error = jwt_settings_for_token(None).unwrap_err();
+
+        assert!(error.to_string().contains("required for token"));
+    }
 }
