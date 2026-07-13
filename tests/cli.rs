@@ -1,7 +1,9 @@
 use std::{path::PathBuf, time::Duration};
 
 use clap::{CommandFactory, Parser};
-use reploy::cli::{Backend, Cli, Command, DEFAULT_SOCKET_PATH, DockerComposePolicy, TriggerMode};
+use reploy::cli::{
+    Backend, Cli, Command, DEFAULT_SOCKET_PATH, DockerComposePolicy, OutputMode, TriggerMode,
+};
 
 #[test]
 fn clap_definition_is_valid() {
@@ -51,6 +53,8 @@ fn parses_trigger_images_and_defaults() {
     assert_eq!(args.socket_path, PathBuf::from(DEFAULT_SOCKET_PATH));
     assert_eq!(args.mode, TriggerMode::Auto);
     assert!(!args.no_wait);
+    assert_eq!(args.output, OutputMode::Auto);
+    assert!(!args.no_stream);
 }
 
 #[test]
@@ -178,6 +182,28 @@ fn parses_direct_trigger_mode_and_no_wait() {
 
     assert_eq!(args.mode, TriggerMode::Direct);
     assert!(args.no_wait);
+}
+
+#[test]
+fn parses_trigger_output_mode() {
+    let cli = Cli::parse_from(["reploy", "trigger", "--image", "*", "--output", "json"]);
+
+    let Command::Trigger(args) = cli.command else {
+        panic!("expected trigger command");
+    };
+
+    assert_eq!(args.output, OutputMode::Json);
+}
+
+#[test]
+fn parses_trigger_no_stream() {
+    let cli = Cli::parse_from(["reploy", "trigger", "--image", "*", "--no-stream"]);
+
+    let Command::Trigger(args) = cli.command else {
+        panic!("expected trigger command");
+    };
+
+    assert!(args.no_stream);
 }
 
 #[test]

@@ -1,5 +1,5 @@
 use anyhow::Result;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::process::{CommandRunner, FakeCommandRunner};
 
@@ -11,7 +11,8 @@ pub struct AutoUpdateContainer {
     pub systemd_unit: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PullOutcome {
     Updated,
     Unchanged,

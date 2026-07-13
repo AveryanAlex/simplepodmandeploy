@@ -155,6 +155,27 @@ curl -X POST 'http://127.0.0.1:8080/deploy' \
 The endpoint returns HTTP 200 when deployment completes and HTTP 500 with a
 structured deployment response when pulling images or restarting units fails.
 
+Progress streaming is opt-in through an explicit `Accept: text/event-stream`
+header. Requests with no `Accept` header or the usual `Accept: */*` continue to
+receive the single JSON response above.
+
+```bash
+curl -N -X POST 'http://127.0.0.1:8080/deploy' \
+  -H "Authorization: Bearer $TOKEN" \
+  -H 'Accept: text/event-stream' \
+  -H 'Content-Type: application/json' \
+  -d '{"images":["ghcr.io/averyanalex/*"]}'
+```
+
+Each SSE message has a named event and JSON data with the same `type` field.
+The stream starts with `queued`, reports discovery, matching images, individual
+pulls, and restarts, then ends with exactly one `completed` or `failed` event.
+The terminal event contains the same structured deployment response used by the
+JSON API. Authentication and request-validation errors still use their normal
+HTTP status and JSON error response. Once an SSE response has started, an
+execution failure is reported by the terminal `failed` event on the HTTP 200
+stream because the HTTP status can no longer be changed.
+
 ## Trigger locally
 
 The local trigger first tries the Unix socket so manual runs and systemd timers merge with an already-running server. If the socket is unavailable, `--mode auto` falls back to direct standalone execution.
@@ -163,6 +184,18 @@ The local trigger first tries the Unix socket so manual runs and systemd timers 
 sudo reploy trigger --image 'ghcr.io/averyanalex/*'
 sudo reploy trigger --mode socket --image 'ghcr.io/averyanalex/*'
 sudo reploy trigger --mode direct --image 'ghcr.io/averyanalex/*'
+```
+
+Waiting triggers stream deployment progress by default. Interactive terminals show a progress bar
+with event logs; redirected output and `TERM=dumb` use stable plain logs followed by a summary.
+Use `--output plain` to force plain output, or `--output json` to disable streaming and preserve the
+legacy final JSON response. `--no-stream` also disables streaming while keeping the selected human
+output format.
+
+```bash
+sudo reploy trigger --output plain --image 'ghcr.io/averyanalex/*'
+sudo reploy trigger --output json --image 'ghcr.io/averyanalex/*'
+sudo reploy trigger --no-stream --image 'ghcr.io/averyanalex/*'
 ```
 
 Use `--no-wait` with socket mode to enqueue and return immediately:

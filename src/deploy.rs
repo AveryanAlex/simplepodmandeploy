@@ -5,10 +5,10 @@ use std::{
 
 use anyhow::Result;
 use async_trait::async_trait;
-use tokio::sync::{Mutex, oneshot};
+use tokio::sync::{Mutex, mpsc, oneshot};
 
 use crate::{
-    model::{DeployRequest, DeployResponse, DeployStatus},
+    model::{DeployEvent, DeployRequest, DeployResponse, DeployStatus},
     patterns::image_matches_any,
     podman::{AutoUpdateContainer, PullOutcome},
 };
@@ -79,10 +79,45 @@ pub struct PulledDeploy {
     pub restart_units: Vec<String>,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct DeployProgress {
+    subscribers: Arc<Vec<mpsc::UnboundedSender<DeployEvent>>>,
+}
+
+impl DeployProgress {
+    fn new(subscribers: Vec<mpsc::UnboundedSender<DeployEvent>>) -> Self {
+        Self {
+            subscribers: Arc::new(subscribers),
+        }
+    }
+
+    pub fn emit(&self, event: DeployEvent) {
+        for subscriber in self.subscribers.iter() {
+            let _ = subscriber.send(event.clone());
+        }
+    }
+}
+
 #[async_trait]
 pub trait DeployExecutor: Clone + Send + Sync + 'static {
     async fn pull_phase(&self, job: DeployJob) -> Result<PulledDeploy>;
     async fn restart_phase(&self, pulled: PulledDeploy) -> Result<DeployExecution>;
+
+    async fn pull_phase_with_progress(
+        &self,
+        job: DeployJob,
+        _progress: DeployProgress,
+    ) -> Result<PulledDeploy> {
+        self.pull_phase(job).await
+    }
+
+    async fn restart_phase_with_progress(
+        &self,
+        pulled: PulledDeploy,
+        _progress: DeployProgress,
+    ) -> Result<DeployExecution> {
+        self.restart_phase(pulled).await
+    }
 
     async fn execute(&self, job: DeployJob) -> Result<DeployExecution> {
         let pulled = self.pull_phase(job).await?;
@@ -104,6 +139,7 @@ struct CoordinatorState {
 struct QueuedRequest {
     request: DeployRequest,
     waiter: Option<oneshot::Sender<Result<DeployResponse, String>>>,
+    events: Option<mpsc::UnboundedSender<DeployEvent>>,
 }
 
 impl<E> DeployCoordinator<E>
@@ -133,6 +169,7 @@ where
         state.queue.push_back(QueuedRequest {
             request: request.clone(),
             waiter: tx,
+            events: None,
         });
         let should_start = !state.running;
         if should_start {
@@ -166,6 +203,36 @@ where
         }
     }
 
+    pub async fn subscribe(
+        &self,
+        request: DeployRequest,
+    ) -> Result<mpsc::UnboundedReceiver<DeployEvent>> {
+        let request = request.normalized()?;
+        let (tx, rx) = mpsc::unbounded_channel();
+        let _ = tx.send(DeployEvent::Queued {
+            requested_images: request.images.clone(),
+        });
+
+        let mut state = self.state.lock().await;
+        state.queue.push_back(QueuedRequest {
+            request,
+            waiter: None,
+            events: Some(tx),
+        });
+        let should_start = !state.running;
+        if should_start {
+            state.running = true;
+        }
+        drop(state);
+
+        if should_start {
+            let worker = self.clone();
+            tokio::spawn(async move { worker.run_worker().await });
+        }
+
+        Ok(rx)
+    }
+
     async fn run_worker(self) {
         loop {
             let queued = self.drain_queue().await;
@@ -182,21 +249,53 @@ where
             let mut merged_images = merge_images(&all_queued);
 
             loop {
+                let progress = DeployProgress::new(
+                    all_queued
+                        .iter()
+                        .filter_map(|item| item.events.clone())
+                        .collect(),
+                );
                 let pull_result = self
                     .executor
-                    .pull_phase(DeployJob {
-                        images: merged_images.clone(),
-                    })
+                    .pull_phase_with_progress(
+                        DeployJob {
+                            images: merged_images.clone(),
+                        },
+                        progress.clone(),
+                    )
                     .await;
                 let newly_queued = self.drain_queue().await;
 
                 if newly_queued.is_empty() {
                     let final_result = match pull_result {
-                        Ok(pulled) => self.executor.restart_phase(pulled).await,
+                        Ok(pulled) => {
+                            self.executor
+                                .restart_phase_with_progress(pulled, progress)
+                                .await
+                        }
                         Err(err) => Err(err),
                     };
                     let response = response_for_result(merged_images, final_result);
                     for item in all_queued {
+                        if let Some(events) = item.events {
+                            let terminal = match &response {
+                                Ok(response) if response.status == DeployStatus::Completed => {
+                                    DeployEvent::Completed {
+                                        response: response.clone(),
+                                    }
+                                }
+                                Ok(response) => DeployEvent::Failed {
+                                    response: response.clone(),
+                                },
+                                Err(message) => DeployEvent::Failed {
+                                    response: failed_response(
+                                        item.request.images.clone(),
+                                        message.clone(),
+                                    ),
+                                },
+                            };
+                            let _ = events.send(terminal);
+                        }
                         if let Some(waiter) = item.waiter {
                             let _ = waiter.send(response.clone());
                         }
@@ -280,6 +379,21 @@ where
     O: OperationExecutor,
 {
     async fn pull_phase(&self, job: DeployJob) -> Result<PulledDeploy> {
+        self.pull_phase_with_progress(job, DeployProgress::default())
+            .await
+    }
+
+    async fn restart_phase(&self, pulled: PulledDeploy) -> Result<DeployExecution> {
+        self.restart_phase_with_progress(pulled, DeployProgress::default())
+            .await
+    }
+
+    async fn pull_phase_with_progress(
+        &self,
+        job: DeployJob,
+        progress: DeployProgress,
+    ) -> Result<PulledDeploy> {
+        progress.emit(DeployEvent::Discovering);
         let containers = self.ops.list_containers().await?;
         let matching_images: Vec<String> = containers
             .iter()
@@ -288,10 +402,27 @@ where
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
+        progress.emit(DeployEvent::Matched {
+            images: matching_images.clone(),
+        });
 
         let mut outcomes = BTreeMap::new();
-        for image in &matching_images {
-            outcomes.insert(image.clone(), self.ops.pull(image).await?);
+        let total = matching_images.len();
+        for (index, image) in matching_images.iter().enumerate() {
+            let current = index + 1;
+            progress.emit(DeployEvent::Pulling {
+                image: image.clone(),
+                current,
+                total,
+            });
+            let outcome = self.ops.pull(image).await?;
+            progress.emit(DeployEvent::PullCompleted {
+                image: image.clone(),
+                outcome,
+                current,
+                total,
+            });
+            outcomes.insert(image.clone(), outcome);
         }
 
         let plan = build_restart_plan(&containers, &job.images, &outcomes);
@@ -303,8 +434,18 @@ where
         })
     }
 
-    async fn restart_phase(&self, pulled: PulledDeploy) -> Result<DeployExecution> {
+    async fn restart_phase_with_progress(
+        &self,
+        pulled: PulledDeploy,
+        progress: DeployProgress,
+    ) -> Result<DeployExecution> {
+        progress.emit(DeployEvent::Restarting {
+            units: pulled.restart_units.clone(),
+        });
         self.ops.restart(&pulled.restart_units).await?;
+        progress.emit(DeployEvent::RestartCompleted {
+            units: pulled.restart_units.clone(),
+        });
         Ok(DeployExecution {
             requested_images: pulled.requested_images,
             matched_images: pulled.matched_images,

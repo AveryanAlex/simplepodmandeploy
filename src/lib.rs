@@ -3,6 +3,7 @@ pub mod cli;
 pub mod deploy;
 pub mod docker_compose;
 pub mod model;
+pub mod output;
 pub mod patterns;
 pub mod podman;
 pub mod process;

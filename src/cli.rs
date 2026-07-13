@@ -91,6 +91,25 @@ pub struct TriggerArgs {
     /// Queue the request and return without waiting for completion when using the socket server.
     #[arg(long, default_value_t = false)]
     pub no_wait: bool,
+
+    /// Output style: terminal progress, plain streamed logs, or the legacy final JSON response.
+    #[arg(long, value_enum, default_value_t = OutputMode::Auto)]
+    pub output: OutputMode,
+
+    /// Disable progress streaming and wait for only the final deployment response.
+    #[arg(long, default_value_t = false)]
+    pub no_stream: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+pub enum OutputMode {
+    /// Use terminal progress when stderr is interactive, otherwise plain streamed logs.
+    #[default]
+    Auto,
+    /// Stream stable human-readable logs without terminal control sequences.
+    Plain,
+    /// Disable progress streaming and print only the final JSON response.
+    Json,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]

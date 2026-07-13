@@ -2,7 +2,11 @@ use std::collections::BTreeMap;
 
 use async_trait::async_trait;
 use reploy::{
-    deploy::{DeployExecution, DeployExecutor, DeployJob, OperationExecutor, PulledDeploy},
+    deploy::{
+        DeployCoordinator, DeployExecution, DeployExecutor, DeployJob, OperationExecutor,
+        PulledDeploy,
+    },
+    model::{DeployEvent, DeployRequest, DeployStatus},
     podman::{AutoUpdateContainer, PullOutcome},
 };
 
@@ -10,6 +14,104 @@ use reploy::{
 struct FakeOps {
     containers: Vec<AutoUpdateContainer>,
     pulls: BTreeMap<String, PullOutcome>,
+}
+
+#[tokio::test]
+async fn real_executor_reports_granular_progress() {
+    let ops = FakeOps {
+        containers: vec![
+            container(
+                "api",
+                "ghcr.io/averyanalex/api:main",
+                "container-api.service",
+            ),
+            container(
+                "worker",
+                "ghcr.io/averyanalex/worker:main",
+                "container-worker.service",
+            ),
+        ],
+        pulls: vec![
+            (
+                "ghcr.io/averyanalex/api:main".to_string(),
+                PullOutcome::Updated,
+            ),
+            (
+                "ghcr.io/averyanalex/worker:main".to_string(),
+                PullOutcome::Unchanged,
+            ),
+        ]
+        .into_iter()
+        .collect(),
+    };
+    let coordinator = DeployCoordinator::new(reploy::deploy::RealDeployExecutor::new(ops));
+    let mut events = coordinator
+        .subscribe(DeployRequest {
+            images: vec!["ghcr.io/averyanalex/*".to_string()],
+        })
+        .await
+        .unwrap();
+    let mut collected = Vec::new();
+    while let Some(event) = events.recv().await {
+        collected.push(event);
+    }
+
+    assert_eq!(
+        collected,
+        vec![
+            DeployEvent::Queued {
+                requested_images: vec!["ghcr.io/averyanalex/*".to_string()],
+            },
+            DeployEvent::Discovering,
+            DeployEvent::Matched {
+                images: vec![
+                    "ghcr.io/averyanalex/api:main".to_string(),
+                    "ghcr.io/averyanalex/worker:main".to_string(),
+                ],
+            },
+            DeployEvent::Pulling {
+                image: "ghcr.io/averyanalex/api:main".to_string(),
+                current: 1,
+                total: 2,
+            },
+            DeployEvent::PullCompleted {
+                image: "ghcr.io/averyanalex/api:main".to_string(),
+                outcome: PullOutcome::Updated,
+                current: 1,
+                total: 2,
+            },
+            DeployEvent::Pulling {
+                image: "ghcr.io/averyanalex/worker:main".to_string(),
+                current: 2,
+                total: 2,
+            },
+            DeployEvent::PullCompleted {
+                image: "ghcr.io/averyanalex/worker:main".to_string(),
+                outcome: PullOutcome::Unchanged,
+                current: 2,
+                total: 2,
+            },
+            DeployEvent::Restarting {
+                units: vec!["container-api.service".to_string()],
+            },
+            DeployEvent::RestartCompleted {
+                units: vec!["container-api.service".to_string()],
+            },
+            DeployEvent::Completed {
+                response: reploy::model::DeployResponse {
+                    status: DeployStatus::Completed,
+                    requested_images: vec!["ghcr.io/averyanalex/*".to_string()],
+                    matched_images: vec![
+                        "ghcr.io/averyanalex/api:main".to_string(),
+                        "ghcr.io/averyanalex/worker:main".to_string(),
+                    ],
+                    pulled_images: vec!["ghcr.io/averyanalex/api:main".to_string()],
+                    restarted_units: vec!["container-api.service".to_string()],
+                    message: "deploy completed".to_string(),
+                },
+            },
+        ]
+    );
 }
 
 #[async_trait]

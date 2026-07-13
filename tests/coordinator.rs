@@ -101,6 +101,49 @@ async fn coordinator_queues_no_wait_request() {
 }
 
 #[tokio::test]
+async fn coordinator_stream_sends_queued_and_terminal_events() {
+    let executor = RecordingExecutor::new(Duration::from_millis(1));
+    let coordinator = DeployCoordinator::new(executor);
+
+    let mut events = coordinator
+        .subscribe(DeployRequest {
+            images: vec!["ghcr.io/averyanalex/*".to_string()],
+        })
+        .await
+        .unwrap();
+
+    assert!(matches!(
+        events.recv().await.unwrap(),
+        reploy::model::DeployEvent::Queued { requested_images }
+            if requested_images == vec!["ghcr.io/averyanalex/*"]
+    ));
+    assert!(matches!(
+        events.recv().await.unwrap(),
+        reploy::model::DeployEvent::Completed { response }
+            if response.status == DeployStatus::Completed
+    ));
+    assert!(events.recv().await.is_none());
+}
+
+#[tokio::test]
+async fn dropping_progress_receiver_does_not_cancel_deployment() {
+    let executor = RecordingExecutor::new(Duration::from_millis(10));
+    let coordinator = DeployCoordinator::new(executor.clone());
+
+    let events = coordinator
+        .subscribe(DeployRequest {
+            images: vec!["ghcr.io/averyanalex/*".to_string()],
+        })
+        .await
+        .unwrap();
+    drop(events);
+
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    assert_eq!(executor.calls().len(), 1);
+    assert_eq!(executor.restart_count(), 1);
+}
+
+#[tokio::test]
 async fn coordinator_merges_requests_that_arrive_before_restart_phase() {
     let executor = RecordingExecutor::new(Duration::from_millis(50));
     let coordinator = DeployCoordinator::new(executor.clone());
