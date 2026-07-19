@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
-    sync::Arc,
+    sync::{Arc, Mutex as StdMutex},
 };
 
 use anyhow::Result;
@@ -18,6 +18,7 @@ pub struct DeployPlan {
     pub matched_images: Vec<String>,
     pub pulled_images: Vec<String>,
     pub restart_units: Vec<String>,
+    pub restart_images: BTreeMap<String, BTreeSet<String>>,
 }
 
 pub fn build_restart_plan(
@@ -43,18 +44,23 @@ pub fn build_restart_plan(
         .collect();
 
     let updated_images: BTreeSet<String> = pulled_images.iter().cloned().collect();
-    let restart_units: Vec<String> = matching
-        .into_iter()
+    let restart_images: BTreeMap<String, BTreeSet<String>> = matching
+        .iter()
         .filter(|container| updated_images.contains(&container.image))
-        .map(|container| container.systemd_unit.clone())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
+        .fold(BTreeMap::new(), |mut targets, container| {
+            targets
+                .entry(container.systemd_unit.clone())
+                .or_default()
+                .insert(container.image.clone());
+            targets
+        });
+    let restart_units = restart_images.keys().cloned().collect();
 
     DeployPlan {
         matched_images,
         pulled_images,
         restart_units,
+        restart_images,
     }
 }
 
@@ -88,6 +94,7 @@ pub struct DeployExecution {
     pub matched_images: Vec<String>,
     pub pulled_images: Vec<String>,
     pub restarted_units: Vec<String>,
+    pub restart_images: BTreeMap<String, BTreeSet<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,24 +103,155 @@ pub struct PulledDeploy {
     pub matched_images: Vec<String>,
     pub pulled_images: Vec<String>,
     pub restart_units: Vec<String>,
+    pub restart_images: BTreeMap<String, BTreeSet<String>>,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct DeployProgress {
-    subscribers: Arc<Vec<mpsc::UnboundedSender<DeployEvent>>>,
+    subscribers: Arc<Vec<ProgressSubscriber>>,
+    matched_images: Arc<StdMutex<Vec<String>>>,
+}
+
+#[derive(Debug, Clone)]
+struct ProgressSubscriber {
+    requested_patterns: Vec<String>,
+    events: mpsc::UnboundedSender<DeployEvent>,
 }
 
 impl DeployProgress {
-    fn new(subscribers: Vec<mpsc::UnboundedSender<DeployEvent>>) -> Self {
+    fn new(subscribers: Vec<(Vec<String>, mpsc::UnboundedSender<DeployEvent>)>) -> Self {
         Self {
-            subscribers: Arc::new(subscribers),
+            subscribers: Arc::new(
+                subscribers
+                    .into_iter()
+                    .map(|(requested_patterns, events)| ProgressSubscriber {
+                        requested_patterns,
+                        events,
+                    })
+                    .collect(),
+            ),
+            matched_images: Arc::new(StdMutex::new(Vec::new())),
         }
     }
 
     pub fn emit(&self, event: DeployEvent) {
-        for subscriber in self.subscribers.iter() {
-            let _ = subscriber.send(event.clone());
+        if let DeployEvent::Matched { images } = &event {
+            *self.matched_images.lock().unwrap() = images.clone();
         }
+        let matched_images = self.matched_images.lock().unwrap().clone();
+        for subscriber in self.subscribers.iter() {
+            if let Some(event) = scoped_event(
+                &event,
+                &subscriber.requested_patterns,
+                &matched_images,
+                None,
+            ) {
+                let _ = subscriber.events.send(event);
+            }
+        }
+    }
+
+    pub fn emit_restart(
+        &self,
+        completed: bool,
+        units: &[String],
+        restart_images: &BTreeMap<String, BTreeSet<String>>,
+    ) {
+        let event = if completed {
+            DeployEvent::RestartCompleted {
+                units: units.to_vec(),
+            }
+        } else {
+            DeployEvent::Restarting {
+                units: units.to_vec(),
+            }
+        };
+        let matched_images = self.matched_images.lock().unwrap().clone();
+        for subscriber in self.subscribers.iter() {
+            if let Some(event) = scoped_event(
+                &event,
+                &subscriber.requested_patterns,
+                &matched_images,
+                Some(restart_images),
+            ) {
+                let _ = subscriber.events.send(event);
+            }
+        }
+    }
+}
+
+fn scoped_event(
+    event: &DeployEvent,
+    requested_patterns: &[String],
+    matched_images: &[String],
+    restart_images: Option<&BTreeMap<String, BTreeSet<String>>>,
+) -> Option<DeployEvent> {
+    let visible_images = || {
+        matched_images
+            .iter()
+            .filter(|image| image_matches_any(image, requested_patterns))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let visible_units = |units: &[String]| {
+        units
+            .iter()
+            .filter(|unit| {
+                restart_images
+                    .and_then(|images| images.get(*unit))
+                    .is_some_and(|images| {
+                        images
+                            .iter()
+                            .any(|image| image_matches_any(image, requested_patterns))
+                    })
+            })
+            .cloned()
+            .collect()
+    };
+
+    match event {
+        DeployEvent::Queued { requested_images } => Some(DeployEvent::Queued {
+            requested_images: requested_images
+                .iter()
+                .filter(|image| image_matches_any(image, requested_patterns))
+                .cloned()
+                .collect(),
+        }),
+        DeployEvent::Discovering => Some(DeployEvent::Discovering),
+        DeployEvent::Matched { .. } => Some(DeployEvent::Matched {
+            images: visible_images(),
+        }),
+        DeployEvent::Pulling { image, .. } => {
+            let images = visible_images();
+            let current = images.iter().position(|candidate| candidate == image)? + 1;
+            Some(DeployEvent::Pulling {
+                image: image.clone(),
+                current,
+                total: images.len(),
+            })
+        }
+        DeployEvent::PullCompleted { image, outcome, .. } => {
+            let images = visible_images();
+            let current = images.iter().position(|candidate| candidate == image)? + 1;
+            Some(DeployEvent::PullCompleted {
+                image: image.clone(),
+                outcome: *outcome,
+                current,
+                total: images.len(),
+            })
+        }
+        DeployEvent::Restarting { units } => Some(DeployEvent::Restarting {
+            units: visible_units(units),
+        }),
+        DeployEvent::RestartCompleted { units } => Some(DeployEvent::RestartCompleted {
+            units: visible_units(units),
+        }),
+        DeployEvent::Completed { response } => Some(DeployEvent::Completed {
+            response: scoped_response(response, requested_patterns, restart_images),
+        }),
+        DeployEvent::Failed { response } => Some(DeployEvent::Failed {
+            response: scoped_response(response, requested_patterns, restart_images),
+        }),
     }
 }
 
@@ -271,7 +409,11 @@ where
                 let progress = DeployProgress::new(
                     all_queued
                         .iter()
-                        .filter_map(|item| item.events.clone())
+                        .filter_map(|item| {
+                            item.events
+                                .clone()
+                                .map(|events| (item.request.images.clone(), events))
+                        })
                         .collect(),
                 );
                 let pull_result = self
@@ -294,29 +436,32 @@ where
                         }
                         Err(err) => Err(err),
                     };
-                    let response = response_for_result(merged_images, final_result);
+                    let final_result = match final_result {
+                        Ok(execution) => FinalDeployResult::Completed(execution),
+                        Err(err) => {
+                            let message = format!("deploy failed: {err}");
+                            tracing::error!(error = %err, "deployment failed");
+                            FinalDeployResult::Failed(message)
+                        }
+                    };
                     for item in all_queued {
+                        let response = response_for_request(&item.request, &final_result);
                         if let Some(events) = item.events {
-                            let terminal = match &response {
-                                Ok(response) if response.status == DeployStatus::Completed => {
-                                    DeployEvent::Completed {
-                                        response: response.clone(),
-                                    }
-                                }
-                                Ok(response) => DeployEvent::Failed {
+                            let terminal = match response.status {
+                                DeployStatus::Completed => DeployEvent::Completed {
                                     response: response.clone(),
                                 },
-                                Err(message) => DeployEvent::Failed {
-                                    response: failed_response(
-                                        item.request.images.clone(),
-                                        message.clone(),
-                                    ),
+                                DeployStatus::Failed => DeployEvent::Failed {
+                                    response: response.clone(),
                                 },
+                                DeployStatus::Queued => {
+                                    unreachable!("terminal deployment response cannot be queued")
+                                }
                             };
                             let _ = events.send(terminal);
                         }
                         if let Some(waiter) = item.waiter {
-                            let _ = waiter.send(response.clone());
+                            let _ = waiter.send(Ok(response));
                         }
                     }
                     break;
@@ -343,23 +488,88 @@ fn merge_images(queued: &[QueuedRequest]) -> Vec<String> {
         .collect()
 }
 
-fn response_for_result(
-    requested_images: Vec<String>,
-    result: Result<DeployExecution>,
-) -> Result<DeployResponse, String> {
+enum FinalDeployResult {
+    Completed(DeployExecution),
+    Failed(String),
+}
+
+fn response_for_request(request: &DeployRequest, result: &FinalDeployResult) -> DeployResponse {
     match result {
-        Ok(execution) => Ok(DeployResponse {
+        FinalDeployResult::Completed(execution) => DeployResponse {
             status: DeployStatus::Completed,
-            requested_images: execution.requested_images,
-            matched_images: execution.matched_images,
-            pulled_images: execution.pulled_images,
-            restarted_units: execution.restarted_units,
+            requested_images: request.images.clone(),
+            matched_images: execution
+                .matched_images
+                .iter()
+                .filter(|image| image_matches_any(image, &request.images))
+                .cloned()
+                .collect(),
+            pulled_images: execution
+                .pulled_images
+                .iter()
+                .filter(|image| image_matches_any(image, &request.images))
+                .cloned()
+                .collect(),
+            restarted_units: execution
+                .restarted_units
+                .iter()
+                .filter(|unit| {
+                    execution.restart_images.get(*unit).is_some_and(|images| {
+                        images
+                            .iter()
+                            .any(|image| image_matches_any(image, &request.images))
+                    })
+                })
+                .cloned()
+                .collect(),
             message: "deploy completed".to_string(),
-        }),
-        Err(err) => Ok(failed_response(
-            requested_images,
-            format!("deploy failed: {err}"),
-        )),
+        },
+        FinalDeployResult::Failed(message) => {
+            failed_response(request.images.clone(), message.clone())
+        }
+    }
+}
+
+fn scoped_response(
+    response: &DeployResponse,
+    requested_patterns: &[String],
+    restart_images: Option<&BTreeMap<String, BTreeSet<String>>>,
+) -> DeployResponse {
+    DeployResponse {
+        status: response.status,
+        requested_images: response
+            .requested_images
+            .iter()
+            .filter(|image| image_matches_any(image, requested_patterns))
+            .cloned()
+            .collect(),
+        matched_images: response
+            .matched_images
+            .iter()
+            .filter(|image| image_matches_any(image, requested_patterns))
+            .cloned()
+            .collect(),
+        pulled_images: response
+            .pulled_images
+            .iter()
+            .filter(|image| image_matches_any(image, requested_patterns))
+            .cloned()
+            .collect(),
+        restarted_units: response
+            .restarted_units
+            .iter()
+            .filter(|unit| {
+                restart_images
+                    .and_then(|images| images.get(*unit))
+                    .is_some_and(|images| {
+                        images
+                            .iter()
+                            .any(|image| image_matches_any(image, requested_patterns))
+                    })
+            })
+            .cloned()
+            .collect(),
+        message: response.message.clone(),
     }
 }
 
@@ -451,6 +661,7 @@ where
             matched_images: plan.matched_images,
             pulled_images: plan.pulled_images,
             restart_units: plan.restart_units,
+            restart_images: plan.restart_images,
         })
     }
 
@@ -459,18 +670,15 @@ where
         pulled: PulledDeploy,
         progress: DeployProgress,
     ) -> Result<DeployExecution> {
-        progress.emit(DeployEvent::Restarting {
-            units: pulled.restart_units.clone(),
-        });
+        progress.emit_restart(false, &pulled.restart_units, &pulled.restart_images);
         self.ops.restart(&pulled.restart_units).await?;
-        progress.emit(DeployEvent::RestartCompleted {
-            units: pulled.restart_units.clone(),
-        });
+        progress.emit_restart(true, &pulled.restart_units, &pulled.restart_images);
         Ok(DeployExecution {
             requested_images: pulled.requested_images,
             matched_images: pulled.matched_images,
             pulled_images: pulled.pulled_images,
             restarted_units: pulled.restart_units,
+            restart_images: pulled.restart_images,
         })
     }
 }
@@ -500,5 +708,77 @@ impl OperationExecutor for ShellOperations {
 
     async fn restart(&self, units: &[String]) -> Result<()> {
         crate::systemd::restart_units_real(&self.runner, units).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn progress_events_are_scoped_to_each_subscriber() {
+        let (api_tx, mut api_rx) = mpsc::unbounded_channel();
+        let (worker_tx, mut worker_rx) = mpsc::unbounded_channel();
+        let progress = DeployProgress::new(vec![
+            (vec!["ghcr.io/example/api:*".to_string()], api_tx),
+            (vec!["ghcr.io/example/worker:*".to_string()], worker_tx),
+        ]);
+        let images = vec![
+            "ghcr.io/example/api:main".to_string(),
+            "ghcr.io/example/worker:main".to_string(),
+        ];
+
+        progress.emit(DeployEvent::Matched {
+            images: images.clone(),
+        });
+        assert!(matches!(
+            api_rx.try_recv().unwrap(),
+            DeployEvent::Matched { images }
+                if images == vec!["ghcr.io/example/api:main"]
+        ));
+        assert!(matches!(
+            worker_rx.try_recv().unwrap(),
+            DeployEvent::Matched { images }
+                if images == vec!["ghcr.io/example/worker:main"]
+        ));
+
+        progress.emit(DeployEvent::Pulling {
+            image: "ghcr.io/example/worker:main".to_string(),
+            current: 2,
+            total: 2,
+        });
+        assert!(api_rx.try_recv().is_err());
+        assert!(matches!(
+            worker_rx.try_recv().unwrap(),
+            DeployEvent::Pulling {
+                image,
+                current: 1,
+                total: 1,
+            } if image == "ghcr.io/example/worker:main"
+        ));
+
+        let restart_images = BTreeMap::from([
+            (
+                "container-api.service".to_string(),
+                BTreeSet::from(["ghcr.io/example/api:main".to_string()]),
+            ),
+            (
+                "container-worker.service".to_string(),
+                BTreeSet::from(["ghcr.io/example/worker:main".to_string()]),
+            ),
+        ]);
+        let units = restart_images.keys().cloned().collect::<Vec<_>>();
+        progress.emit_restart(false, &units, &restart_images);
+
+        assert!(matches!(
+            api_rx.try_recv().unwrap(),
+            DeployEvent::Restarting { units }
+                if units == vec!["container-api.service"]
+        ));
+        assert!(matches!(
+            worker_rx.try_recv().unwrap(),
+            DeployEvent::Restarting { units }
+                if units == vec!["container-worker.service"]
+        ));
     }
 }

@@ -246,7 +246,7 @@ where
         return Ok(Vec::new());
     }
 
-    let mut args = vec!["inspect".to_string()];
+    let mut args = vec!["inspect".to_string(), "--".to_string()];
     args.extend(ids);
     let inspect = runner
         .run_command("docker", args)
@@ -276,7 +276,10 @@ where
     let before = inspect_image_id(runner, image, true).await?;
 
     runner
-        .run_command("docker", vec!["pull".to_string(), image.to_string()])
+        .run_command(
+            "docker",
+            vec!["pull".to_string(), "--".to_string(), image.to_string()],
+        )
         .await?
         .ensure_success("docker pull")?;
 
@@ -298,6 +301,7 @@ where
                 "inspect".to_string(),
                 "--format".to_string(),
                 "{{.Id}}".to_string(),
+                "--".to_string(),
                 image.to_string(),
             ],
         )
@@ -356,6 +360,7 @@ where
         "--pull".to_string(),
         "never".to_string(),
         "--force-recreate".to_string(),
+        "--".to_string(),
     ]);
     args.extend(services.iter().cloned());
 

@@ -75,6 +75,7 @@ async fn pull_image_returns_normalized_image_id() {
             "podman",
             "pull",
             "--quiet",
+            "--",
             "ghcr.io/averyanalex/api:main",
         ]]
     );

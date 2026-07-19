@@ -58,6 +58,10 @@ fn build_restart_plan_matches_patterns_and_deduplicates_units() {
             ],
             pulled_images: vec!["ghcr.io/averyanalex/api:main".to_string()],
             restart_units: vec!["container-api.service".to_string()],
+            restart_images: std::collections::BTreeMap::from([(
+                "container-api.service".to_string(),
+                std::collections::BTreeSet::from(["ghcr.io/averyanalex/api:main".to_string(),]),
+            )]),
         }
     );
 }
@@ -111,6 +115,7 @@ async fn restart_units_invokes_one_systemctl_restart_command() {
         vec![vec![
             "systemctl",
             "restart",
+            "--",
             "container-api.service",
             "container-worker.service",
         ]]

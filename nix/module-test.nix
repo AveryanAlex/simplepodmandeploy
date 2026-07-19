@@ -68,11 +68,14 @@ let
   };
   httpWithoutSecret = evaluate { };
   httpWithSecret = evaluate {
-    extraEnvironment.REPLOY_JWT_SECRET = "test-secret";
+    jwtSecretFile = "/run/secrets/reploy-jwt-secret";
+  };
+  httpWithInsecureInlineSecret = evaluate {
+    extraEnvironment.REPLOY_JWT_SECRET = "not-allowed";
   };
   triggerWithoutSocket = evaluate {
     enableSocket = false;
-    extraEnvironment.REPLOY_JWT_SECRET = "test-secret";
+    jwtSecretFile = "/run/secrets/reploy-jwt-secret";
     trigger.enable = true;
   };
 
@@ -89,6 +92,7 @@ in
 assert lib.all (item: item.assertion) socketOnly.assertions;
 assert !(assertionFor "HTTP requires" httpWithoutSecret.assertions).assertion;
 assert lib.all (item: item.assertion) httpWithSecret.assertions;
+assert !(assertionFor "must not contain" httpWithInsecureInlineSecret.assertions).assertion;
 assert !(assertionFor "trigger requires" triggerWithoutSocket.assertions).assertion;
 assert triggerService.requires == [ "reploy.service" ];
 assert triggerService.after == [ "reploy.service" ];

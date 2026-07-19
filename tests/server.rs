@@ -1,4 +1,7 @@
-use std::time::Duration;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 
 use async_trait::async_trait;
 use axum::{
@@ -13,6 +16,8 @@ use reploy::{
 };
 use tower::ServiceExt;
 
+const TEST_SECRET: &str = "0123456789abcdef0123456789abcdef";
+
 #[derive(Clone)]
 struct SuccessExecutor;
 
@@ -24,6 +29,10 @@ impl DeployExecutor for SuccessExecutor {
             matched_images: vec!["ghcr.io/averyanalex/api:main".to_string()],
             pulled_images: vec!["ghcr.io/averyanalex/api:main".to_string()],
             restart_units: vec!["container-api.service".to_string()],
+            restart_images: BTreeMap::from([(
+                "container-api.service".to_string(),
+                BTreeSet::from(["ghcr.io/averyanalex/api:main".to_string()]),
+            )]),
         })
     }
 
@@ -33,6 +42,7 @@ impl DeployExecutor for SuccessExecutor {
             matched_images: pulled.matched_images,
             pulled_images: pulled.pulled_images,
             restarted_units: pulled.restart_units,
+            restart_images: pulled.restart_images,
         })
     }
 }
@@ -53,7 +63,7 @@ impl DeployExecutor for FailingExecutor {
 
 #[tokio::test]
 async fn deploy_endpoint_accepts_authorized_request() {
-    let settings = JwtSettings::new("secret".to_string());
+    let settings = JwtSettings::new(TEST_SECRET.to_string());
     let token = issue_token(
         &settings,
         vec!["ghcr.io/averyanalex/*".to_string()],
@@ -86,7 +96,7 @@ async fn deploy_endpoint_accepts_authorized_request() {
 
 #[tokio::test]
 async fn deploy_endpoint_streams_progress_when_explicitly_requested() {
-    let settings = JwtSettings::new("secret".to_string());
+    let settings = JwtSettings::new(TEST_SECRET.to_string());
     let token = issue_token(
         &settings,
         vec!["ghcr.io/averyanalex/*".to_string()],
@@ -126,7 +136,7 @@ async fn deploy_endpoint_streams_progress_when_explicitly_requested() {
 
 #[tokio::test]
 async fn deploy_endpoint_honors_event_stream_quality_zero() {
-    let settings = JwtSettings::new("secret".to_string());
+    let settings = JwtSettings::new(TEST_SECRET.to_string());
     let token = issue_token(
         &settings,
         vec!["ghcr.io/averyanalex/*".to_string()],
@@ -159,7 +169,7 @@ async fn deploy_endpoint_honors_event_stream_quality_zero() {
 
 #[tokio::test]
 async fn deploy_endpoint_rejects_missing_token() {
-    let settings = JwtSettings::new("secret".to_string());
+    let settings = JwtSettings::new(TEST_SECRET.to_string());
     let coordinator = DeployCoordinator::new(SuccessExecutor);
     let app = build_router(settings, coordinator);
 
@@ -185,7 +195,7 @@ async fn deploy_endpoint_rejects_missing_token() {
 
 #[tokio::test]
 async fn deploy_endpoint_rejects_image_not_allowed_by_token() {
-    let settings = JwtSettings::new("secret".to_string());
+    let settings = JwtSettings::new(TEST_SECRET.to_string());
     let token = issue_token(
         &settings,
         vec!["ghcr.io/averyanalex/*".to_string()],
@@ -215,7 +225,7 @@ async fn deploy_endpoint_rejects_image_not_allowed_by_token() {
 
 #[tokio::test]
 async fn deploy_endpoint_returns_server_error_when_deploy_fails() {
-    let settings = JwtSettings::new("secret".to_string());
+    let settings = JwtSettings::new(TEST_SECRET.to_string());
     let token = issue_token(
         &settings,
         vec!["ghcr.io/averyanalex/*".to_string()],
@@ -248,7 +258,7 @@ async fn deploy_endpoint_returns_server_error_when_deploy_fails() {
 
 #[tokio::test]
 async fn streaming_deploy_reports_execution_failure_as_terminal_event() {
-    let settings = JwtSettings::new("secret".to_string());
+    let settings = JwtSettings::new(TEST_SECRET.to_string());
     let token = issue_token(
         &settings,
         vec!["ghcr.io/averyanalex/*".to_string()],

@@ -39,10 +39,7 @@ let
     image: "--image ${escapeShellArg image}"
   ) cfg.trigger.images;
 
-  jwtSecretConfigured =
-    cfg.jwtSecretFile != null
-    || cfg.environmentFile != null
-    || ((cfg.extraEnvironment.REPLOY_JWT_SECRET or "") != "");
+  jwtSecretConfigured = cfg.jwtSecretFile != null || cfg.environmentFile != null;
 
   exportJwtSecret = optionalString (cfg.enableHttp && cfg.jwtSecretFile != null) ''
     export REPLOY_JWT_SECRET="$(<${escapeShellArg (toString cfg.jwtSecretFile)})"
@@ -177,7 +174,11 @@ in
       }
       {
         assertion = !cfg.enableHttp || jwtSecretConfigured;
-        message = "services.reploy HTTP requires a non-empty REPLOY_JWT_SECRET via jwtSecretFile, environmentFile, or extraEnvironment.";
+        message = "services.reploy HTTP requires REPLOY_JWT_SECRET via jwtSecretFile or environmentFile.";
+      }
+      {
+        assertion = !(cfg.extraEnvironment ? REPLOY_JWT_SECRET);
+        message = "services.reploy.extraEnvironment must not contain REPLOY_JWT_SECRET because Nix store data is not secret; use jwtSecretFile or environmentFile.";
       }
       {
         assertion = !cfg.trigger.enable || cfg.trigger.images != [ ];

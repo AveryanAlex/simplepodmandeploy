@@ -1,4 +1,5 @@
 use std::{
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -6,6 +7,7 @@ use std::{
 use reploy::{
     deploy::{DeployCoordinator, DeployExecution, DeployExecutor, DeployJob, PulledDeploy},
     model::{DeployRequest, DeployStatus},
+    patterns::image_matches_any,
 };
 
 #[derive(Debug, Clone)]
@@ -38,11 +40,30 @@ impl DeployExecutor for RecordingExecutor {
     async fn pull_phase(&self, job: DeployJob) -> anyhow::Result<PulledDeploy> {
         tokio::time::sleep(self.delay).await;
         self.calls.lock().unwrap().push(job.images.clone());
+        let matched_images: Vec<String> = [
+            "ghcr.io/averyanalex/api:main",
+            "ghcr.io/averyanalex/worker:main",
+        ]
+        .into_iter()
+        .filter(|image| image_matches_any(image, &job.images))
+        .map(ToString::to_string)
+        .collect();
+        let restart_images: BTreeMap<String, BTreeSet<String>> = matched_images
+            .iter()
+            .map(|image| {
+                let service = image.rsplit('/').next().unwrap().split(':').next().unwrap();
+                (
+                    format!("container-{service}.service"),
+                    BTreeSet::from([image.clone()]),
+                )
+            })
+            .collect();
         Ok(PulledDeploy {
             requested_images: job.images,
-            matched_images: vec!["ghcr.io/averyanalex/api:main".to_string()],
-            pulled_images: vec!["ghcr.io/averyanalex/api:main".to_string()],
-            restart_units: vec!["container-api.service".to_string()],
+            matched_images: matched_images.clone(),
+            pulled_images: matched_images,
+            restart_units: restart_images.keys().cloned().collect(),
+            restart_images,
         })
     }
 
@@ -53,7 +74,23 @@ impl DeployExecutor for RecordingExecutor {
             matched_images: pulled.matched_images,
             pulled_images: pulled.pulled_images,
             restarted_units: pulled.restart_units,
+            restart_images: pulled.restart_images,
         })
+    }
+}
+
+#[derive(Clone)]
+struct DelayedFailingExecutor;
+
+#[async_trait::async_trait]
+impl DeployExecutor for DelayedFailingExecutor {
+    async fn pull_phase(&self, _job: DeployJob) -> anyhow::Result<PulledDeploy> {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        anyhow::bail!("sensitive registry failure detail")
+    }
+
+    async fn restart_phase(&self, _pulled: PulledDeploy) -> anyhow::Result<DeployExecution> {
+        unreachable!("restart phase must not run after a pull failure")
     }
 }
 
@@ -73,7 +110,10 @@ async fn coordinator_runs_single_request_to_completion() {
         .unwrap();
 
     assert_eq!(response.status, DeployStatus::Completed);
-    assert_eq!(response.restarted_units, vec!["container-api.service"]);
+    assert_eq!(
+        response.restarted_units,
+        vec!["container-api.service", "container-worker.service"]
+    );
     assert_eq!(
         executor.calls(),
         vec![vec!["ghcr.io/averyanalex/*".to_string()]]
@@ -189,4 +229,94 @@ async fn coordinator_merges_requests_that_arrive_before_restart_phase() {
         ]
     );
     assert_eq!(executor.restart_count(), 1);
+}
+
+#[tokio::test]
+async fn merged_responses_are_scoped_to_each_request() {
+    let executor = RecordingExecutor::new(Duration::from_millis(50));
+    let coordinator = DeployCoordinator::new(executor);
+
+    let first = coordinator.clone();
+    let api = tokio::spawn(async move {
+        first
+            .submit(
+                DeployRequest {
+                    images: vec!["ghcr.io/averyanalex/api:*".to_string()],
+                },
+                true,
+            )
+            .await
+            .unwrap()
+    });
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let worker = tokio::spawn(async move {
+        coordinator
+            .submit(
+                DeployRequest {
+                    images: vec!["ghcr.io/averyanalex/worker:*".to_string()],
+                },
+                true,
+            )
+            .await
+            .unwrap()
+    });
+
+    let api = api.await.unwrap();
+    let worker = worker.await.unwrap();
+
+    assert_eq!(api.requested_images, vec!["ghcr.io/averyanalex/api:*"]);
+    assert_eq!(api.matched_images, vec!["ghcr.io/averyanalex/api:main"]);
+    assert_eq!(api.pulled_images, vec!["ghcr.io/averyanalex/api:main"]);
+    assert_eq!(api.restarted_units, vec!["container-api.service"]);
+    assert_eq!(
+        worker.requested_images,
+        vec!["ghcr.io/averyanalex/worker:*"]
+    );
+    assert_eq!(
+        worker.matched_images,
+        vec!["ghcr.io/averyanalex/worker:main"]
+    );
+    assert_eq!(
+        worker.pulled_images,
+        vec!["ghcr.io/averyanalex/worker:main"]
+    );
+    assert_eq!(worker.restarted_units, vec!["container-worker.service"]);
+}
+
+#[tokio::test]
+async fn merged_failures_include_backend_error_details() {
+    let coordinator = DeployCoordinator::new(DelayedFailingExecutor);
+
+    let first = coordinator.clone();
+    let api = tokio::spawn(async move {
+        first
+            .submit(
+                DeployRequest {
+                    images: vec!["ghcr.io/averyanalex/api:*".to_string()],
+                },
+                true,
+            )
+            .await
+            .unwrap()
+    });
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let worker = tokio::spawn(async move {
+        coordinator
+            .submit(
+                DeployRequest {
+                    images: vec!["ghcr.io/averyanalex/worker:*".to_string()],
+                },
+                true,
+            )
+            .await
+            .unwrap()
+    });
+
+    for response in [api.await.unwrap(), worker.await.unwrap()] {
+        assert_eq!(response.status, DeployStatus::Failed);
+        assert_eq!(
+            response.message,
+            "deploy failed: sensitive registry failure detail"
+        );
+    }
 }

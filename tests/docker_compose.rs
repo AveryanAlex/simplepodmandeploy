@@ -187,7 +187,7 @@ async fn discovers_running_opted_in_compose_containers_with_ps_and_inspect() {
                 "--format",
                 "{{.ID}}",
             ],
-            vec!["docker", "inspect", "api-id"],
+            vec!["docker", "inspect", "--", "api-id"],
         ]
     );
 }
@@ -236,15 +236,17 @@ async fn pull_compares_image_ids_instead_of_parsing_docker_pull_text() {
                 "inspect",
                 "--format",
                 "{{.Id}}",
+                "--",
                 "ghcr.io/example/api:main",
             ],
-            vec!["docker", "pull", "ghcr.io/example/api:main"],
+            vec!["docker", "pull", "--", "ghcr.io/example/api:main"],
             vec![
                 "docker",
                 "image",
                 "inspect",
                 "--format",
                 "{{.Id}}",
+                "--",
                 "ghcr.io/example/api:main",
             ],
         ]
@@ -301,11 +303,24 @@ async fn compose_up_waits_and_keeps_dependency_handling_enabled() {
             "--pull",
             "never",
             "--force-recreate",
+            "--",
             "api",
             "worker",
         ]
     );
     assert!(!commands[0].iter().any(|arg| arg == "--no-deps"));
+}
+
+#[tokio::test]
+async fn compose_up_separates_option_like_service_names() {
+    let runner = FakeCommandRunner::new(vec![RunOutput::success("", "")]);
+    let services = BTreeSet::from(["--dry-run".to_string()]);
+
+    recreate_services(&runner, &expected_api_container().project, &services)
+        .await
+        .unwrap();
+
+    assert!(runner.commands()[0].ends_with(&["--".to_string(), "--dry-run".to_string()]));
 }
 
 #[tokio::test]

@@ -362,6 +362,13 @@ mod tests {
     }
 
     #[test]
+    fn http_serve_rejects_short_jwt_secret() {
+        let error = jwt_settings_for_serve(true, Some("short-secret".to_string())).unwrap_err();
+
+        assert!(error.to_string().contains("at least 32 bytes"));
+    }
+
+    #[test]
     fn token_still_requires_jwt_secret() {
         let error = jwt_settings_for_token(None).unwrap_err();
 

@@ -9,6 +9,7 @@ EnvironmentFile=/etc/reploy.env
 ExecStart=/usr/local/bin/reploy serve --http-addr ${REPLOY_HTTP_ADDR} --socket-path ${REPLOY_SOCKET_PATH}
 Restart=on-failure
 RestartSec=5s
+UMask=0077
 
 [Install]
 WantedBy=multi-user.target

@@ -10,7 +10,7 @@ On the Reploy host, issue a token restricted to the image that the repository
 may deploy:
 
 ```bash
-export REPLOY_JWT_SECRET='your-server-secret'
+export REPLOY_JWT_SECRET='replace-with-at-least-32-random-bytes'
 reploy token --image 'ghcr.io/averyanalex/my-app:latest'
 ```
 
@@ -122,7 +122,7 @@ REPLOY_BACKEND='docker-compose'
 REPLOY_DOCKER_COMPOSE_POLICY='opt-out'
 ```
 
-`REPLOY_JWT_SECRET` is required by `serve` when HTTP is enabled and is always required by `token`. A socket-only server does not need it. `REPLOY_DOCKER_COMPOSE_POLICY` defaults to `opt-in`.
+`REPLOY_JWT_SECRET` is required by `serve` when HTTP is enabled and is always required by `token`. It must contain at least 32 bytes; generate a random value with a password manager or `openssl rand -base64 32`. A socket-only server does not need it. `REPLOY_DOCKER_COMPOSE_POLICY` defaults to `opt-in`.
 
 ## Issue a webhook token
 
@@ -143,6 +143,10 @@ sudo REPLOY_JWT_SECRET='replace-with-a-long-random-secret' reploy serve \
   --socket-path /run/reploy.sock
 ```
 
+The HTTP listener does not terminate TLS. Keep it on loopback or place it behind
+an HTTPS reverse proxy; never send bearer tokens over an untrusted plaintext
+connection.
+
 ## Trigger by webhook
 
 ```bash
@@ -154,6 +158,8 @@ curl -X POST 'http://127.0.0.1:8080/deploy' \
 
 The endpoint returns HTTP 200 when deployment completes and HTTP 500 with a
 structured deployment response when pulling images or restarting units fails.
+Failure responses include backend error details for operational convenience, so
+webhook recipients should be treated as trusted.
 
 Progress streaming is opt-in through an explicit `Accept: text/event-stream`
 header. Requests with no `Accept` header or the usual `Accept: */*` continue to
@@ -208,6 +214,12 @@ sudo reploy trigger --no-wait --image 'ghcr.io/averyanalex/*'
 
 Only one deploy worker runs at a time. If a request arrives while another request is processing, it is queued and merged into the next deploy cycle. Requests that arrive before the restart phase are pulled before the final restart or recreation, avoiding repeated update operations for closely spaced image changes.
 
+Structured progress fields and final response lists are filtered to the image
+patterns in each individual request, so concurrently merged callers do not
+receive one another's image or restart-target lists. Detailed backend failure
+messages describe the shared operation and are returned to every affected
+caller.
+
 ## Restart policy
 
 With the Podman/systemd backend, `reploy` compares each running container's image ID with the ID returned by `podman pull --quiet` and restarts only systemd units whose running image differs. This also recovers a pulled-but-not-restarted image after an earlier deployment failure.
@@ -217,6 +229,11 @@ With the Docker Compose backend, Reploy groups changed services by Compose proje
 An `off` label prevents Reploy from pulling or directly targeting that service. Compose may still start or reconcile it when it is required as a dependency of an affected service; this is necessary for Compose dependency semantics to remain intact.
 
 Compose recreation depends on the original project configuration remaining available. Keep the Compose files and referenced environment files at the paths recorded in the containers' Compose metadata, and run Reploy with the environment needed to reproduce any variable interpolation used when the project was created.
+
+Reploy removes `REPLOY_JWT_SECRET` from every backend subprocess environment,
+so it is never available for Compose interpolation. Other server environment
+variables remain available where required; do not place unrelated secrets in
+that environment when managing Compose projects.
 
 ## systemd examples
 
@@ -291,7 +308,11 @@ Compose plugin for Docker Compose. The JWT secret is required only when
 `enableHttp = true`; a socket-only configuration can omit both `jwtSecretFile`
 and `environmentFile`.
 
-The server service uses `UMask=0077`, so its Unix socket is root-only by default.
+Do not place `REPLOY_JWT_SECRET` in `extraEnvironment`: Nix-generated service
+configuration is not a secret store, and the module rejects that setting.
+
+Reploy sets its Unix socket to mode `0600`, and the server service also uses
+`UMask=0077`, so the socket is root-only by default.
 Registry authentication such as `REGISTRY_AUTH_FILE` can still be supplied with
 `environmentFile` or `extraEnvironment` and remains available to every Podman
 pull performed by the server.

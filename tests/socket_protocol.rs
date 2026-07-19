@@ -1,4 +1,6 @@
 use std::{
+    collections::{BTreeMap, BTreeSet},
+    os::unix::fs::PermissionsExt,
     path::PathBuf,
     sync::atomic::{AtomicU64, Ordering},
     time::Duration,
@@ -36,6 +38,10 @@ impl DeployExecutor for SuccessExecutor {
             matched_images: vec!["ghcr.io/averyanalex/api:main".to_string()],
             pulled_images: vec!["ghcr.io/averyanalex/api:main".to_string()],
             restart_units: vec!["container-api.service".to_string()],
+            restart_images: BTreeMap::from([(
+                "container-api.service".to_string(),
+                BTreeSet::from(["ghcr.io/averyanalex/api:main".to_string()]),
+            )]),
         })
     }
 
@@ -45,6 +51,7 @@ impl DeployExecutor for SuccessExecutor {
             matched_images: pulled.matched_images,
             pulled_images: pulled.pulled_images,
             restarted_units: pulled.restart_units,
+            restart_images: pulled.restart_images,
         })
     }
 }
@@ -125,11 +132,17 @@ async fn socket_stream_emits_events_through_completion() {
         DeployCoordinator::new(SuccessExecutor),
     ));
     for _ in 0..50 {
-        if path.exists() {
+        if std::fs::metadata(&path)
+            .is_ok_and(|metadata| metadata.permissions().mode() & 0o777 == 0o600)
+        {
             break;
         }
         tokio::time::sleep(Duration::from_millis(2)).await;
     }
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
 
     let mut events = submit_socket_stream_request(
         &path,

@@ -7,6 +7,8 @@ use std::{
 use anyhow::{Result, anyhow};
 use tokio::process::Command;
 
+const SENSITIVE_CHILD_ENV_VARS: &[&str] = &["REPLOY_JWT_SECRET"];
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunOutput {
     pub status: i32,
@@ -40,17 +42,46 @@ impl RunOutput {
 pub struct CommandRunner;
 
 impl CommandRunner {
+    fn command<I, S>(program: &str, args: I) -> Command
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        let mut command = Command::new(program);
+        command.args(args);
+        for variable in SENSITIVE_CHILD_ENV_VARS {
+            command.env_remove(variable);
+        }
+        command
+    }
+
     pub async fn run<I, S>(&self, program: &str, args: I) -> Result<RunOutput>
     where
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
-        let output = Command::new(program).args(args).output().await?;
+        let output = Self::command(program, args).output().await?;
         Ok(RunOutput {
             status: output.status.code().unwrap_or(1),
             stdout: String::from_utf8_lossy(&output.stdout).to_string(),
             stderr: String::from_utf8_lossy(&output.stderr).to_string(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CommandRunner;
+
+    #[test]
+    fn child_commands_remove_the_jwt_secret() {
+        let command = CommandRunner::command("true", std::iter::empty::<&str>());
+        let jwt_setting = command
+            .as_std()
+            .get_envs()
+            .find(|(name, _)| *name == "REPLOY_JWT_SECRET");
+
+        assert!(matches!(jwt_setting, Some((_, None))));
     }
 }
 

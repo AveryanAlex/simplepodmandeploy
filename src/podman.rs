@@ -80,7 +80,7 @@ pub async fn list_auto_update_containers(
         return Ok(Vec::new());
     }
 
-    let mut args = vec!["inspect".to_string()];
+    let mut args = vec!["inspect".to_string(), "--".to_string()];
     args.extend(ids.into_iter().map(ToString::to_string));
     let inspect = runner
         .run("podman", args)
@@ -92,7 +92,7 @@ pub async fn list_auto_update_containers(
 
 pub async fn pull_image(runner: &FakeCommandRunner, image: &str) -> Result<String> {
     let pulled = runner
-        .run("podman", ["pull", "--quiet", image])
+        .run("podman", ["pull", "--quiet", "--", image])
         .await?
         .ensure_success("podman pull")?;
 
@@ -101,7 +101,7 @@ pub async fn pull_image(runner: &FakeCommandRunner, image: &str) -> Result<Strin
 
 pub async fn pull_image_real(runner: &CommandRunner, image: &str) -> Result<String> {
     let pulled = runner
-        .run("podman", ["pull", "--quiet", image])
+        .run("podman", ["pull", "--quiet", "--", image])
         .await?
         .ensure_success("podman pull")?;
 

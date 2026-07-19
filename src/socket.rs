@@ -1,4 +1,7 @@
-use std::path::{Path, PathBuf};
+use std::{
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+};
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -63,6 +66,7 @@ where
     }
 
     let listener = UnixListener::bind(&path)?;
+    fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).await?;
     loop {
         let (stream, _) = listener.accept().await?;
         let coordinator = coordinator.clone();
