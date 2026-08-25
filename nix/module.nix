@@ -201,7 +201,7 @@ in
       path = [
         pkgs.systemd
       ]
-      ++ optional (cfg.backend == "podman") pkgs.podman
+      ++ optional (cfg.backend == "podman") config.virtualisation.podman.package
       ++ optional (cfg.backend == "docker-compose") pkgs.docker;
 
       environment = {

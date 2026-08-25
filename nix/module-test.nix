@@ -33,11 +33,18 @@ let
         type = lib.types.attrsOf lib.types.anything;
         default = { };
       };
+      virtualisation.podman.package = lib.mkOption {
+        type = lib.types.package;
+        default = pkgs.podman;
+      };
     };
   };
 
-  evaluate =
-    settings:
+  evaluateWith =
+    {
+      podmanPackage ? pkgs.podman,
+      reploy ? { },
+    }:
     (lib.evalModules {
       specialArgs = { inherit pkgs; };
       modules = [
@@ -48,10 +55,26 @@ let
             enable = true;
             package = self.packages.${system}.reploy;
           }
-          // settings;
+          // reploy;
+          virtualisation.podman.package = podmanPackage;
         }
       ];
     }).config;
+
+  evaluate = reploy: evaluateWith { inherit reploy; };
+
+  configuredPodman = pkgs.writeShellScriptBin "podman" "exit 0";
+  podmanWithConfiguredPackage = evaluateWith {
+    podmanPackage = configuredPodman;
+    reploy.enableHttp = false;
+  };
+  dockerComposeWithConfiguredPodman = evaluateWith {
+    podmanPackage = configuredPodman;
+    reploy = {
+      backend = "docker-compose";
+      enableHttp = false;
+    };
+  };
 
   socketOnly = evaluate {
     enableHttp = false;
@@ -105,6 +128,26 @@ assert serverService.environment.REGISTRY_AUTH_FILE == "/run/secrets/podman/auth
 assert
   socketWithEnvironmentFile.systemd.services.reploy.serviceConfig.EnvironmentFile
   == "/run/secrets/reploy.env";
+assert
+  podmanWithConfiguredPackage.systemd.services.reploy.path == [
+    pkgs.systemd
+    configuredPodman
+  ];
+assert
+  dockerComposeWithConfiguredPodman.systemd.services.reploy.path == [
+    pkgs.systemd
+    pkgs.docker
+  ];
+assert
+  dockerComposeWithConfiguredPodman.systemd.services.reploy.after == [
+    "network-online.target"
+    "docker.service"
+  ];
+assert
+  dockerComposeWithConfiguredPodman.systemd.services.reploy.wants == [
+    "network-online.target"
+    "docker.service"
+  ];
 
 pkgs.runCommand "reploy-module-test" { } ''
   touch "$out"
